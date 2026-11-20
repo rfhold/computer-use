@@ -1,0 +1,8 @@
+version: v2
+clean: true
+plugins:
+  - local: protoc-gen-swift
+    out: Sources/ComputerUseMacOS/Generated
+  - local: protoc-gen-grpc-swift-2
+    out: Sources/ComputerUseMacOS/Generated
+    opt: Client=false

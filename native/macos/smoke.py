@@ -1,0 +1,126 @@
+"""Exercise the Swift backend through the existing Rust stdio MCP server."""
+
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import stat
+import subprocess
+import tempfile
+import time
+
+
+VERSION = "2026-07-28"
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def request(client, request_id, method, **params):
+    params["_meta"] = {
+        "io.modelcontextprotocol/protocolVersion": VERSION,
+        "io.modelcontextprotocol/clientInfo": {"name": "macos-smoke", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    client.stdin.write(json.dumps({
+        "jsonrpc": "2.0", "id": request_id, "method": method, "params": params,
+    }) + "\n")
+    client.stdin.flush()
+    assert select.select([client.stdout], [], [], 12)[0], f"{method} timed out"
+    response = json.loads(client.stdout.readline())
+    assert response.get("id") == request_id and "result" in response, response
+    return response["result"]
+
+
+def expect_failure(backend, env, message):
+    failed = subprocess.run([backend], env=env, capture_output=True, text=True, timeout=5)
+    assert failed.returncode and message in failed.stderr, failed.stderr
+
+
+def stop(process, sig):
+    if process.poll() is None:
+        process.send_signal(sig)
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            raise
+
+
+def check_screenshot(client, request_id, name):
+    result = request(client, request_id, "tools/call", name=name)
+    if result.get("isError"):
+        raise RuntimeError(f"{name}: {result['content'][0]['text']}")
+    image, = result["content"]
+    assert image["type"] == "image" and image["mimeType"] == "image/png"
+    png = base64.b64decode(image["data"], validate=True)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) <= 11 * 1024 * 1024
+    clipboard = subprocess.check_output(["swift", "-e", """
+        import AppKit
+        import Foundation
+        guard let data = NSPasteboard.general.data(forType: .png) else { exit(1) }
+        FileHandle.standardOutput.write(data)
+    """], timeout=15)
+    assert clipboard == png, f"{name}: clipboard PNG differs"
+    print(f"{name}: MCP PNG matches clipboard ({len(png)} bytes)")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--screenshots", action="store_true", help="capture and replace the clipboard")
+    mode.add_argument("--expect-denied", action="store_true", help="check both tools without screen capture permission")
+    args = parser.parse_args()
+    backend = ROOT / "native/macos/.build/debug/ComputerUseMacOS"
+    mcp = ROOT / "target/debug/computer-use-mcp"
+    with tempfile.TemporaryDirectory(prefix="cu.") as directory:
+        env = os.environ | {"XDG_RUNTIME_DIR": directory}
+        socket = Path(directory) / "computer-use.sock"
+        os.chmod(directory, 0o755)
+        expect_failure(backend, env, "mode 0700")
+        os.chmod(directory, 0o700)
+        link = Path(directory) / "link"
+        link.symlink_to(directory, target_is_directory=True)
+        expect_failure(backend, env | {"XDG_RUNTIME_DIR": f"{link}/."}, "real directory")
+        link.unlink()
+        socket.write_text("keep")
+        expect_failure(backend, env, "bind")
+        assert socket.read_text() == "keep"
+        socket.unlink()
+
+        server = subprocess.Popen([backend], env=env)
+        try:
+            deadline = time.monotonic() + 5
+            while not socket.exists():
+                assert server.poll() is None and time.monotonic() < deadline, "backend did not bind"
+                time.sleep(0.02)
+            assert stat.S_ISSOCK(socket.lstat().st_mode)
+            inode = socket.lstat().st_ino
+            expect_failure(backend, env, "bind")
+            assert socket.lstat().st_ino == inode
+            with subprocess.Popen(
+                [mcp], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+            ) as client:
+                discovery = request(client, 1, "server/discover")
+                assert VERSION in discovery["supportedVersions"], discovery
+                result = request(client, 2, "tools/call", name="backend_status")
+                assert not result.get("isError") and result["structuredContent"] == {"platform": "macos"}, result
+                print('backend_status: {"platform":"macos"}')
+                if args.screenshots:
+                    check_screenshot(client, 3, "screenshot_window")
+                    check_screenshot(client, 4, "screenshot_screen")
+                if args.expect_denied:
+                    for request_id, name in enumerate(("screenshot_window", "screenshot_screen"), 3):
+                        denied = request(client, request_id, "tools/call", name=name)
+                        assert denied["isError"] and "Screen & System Audio Recording" in denied["content"][0]["text"]
+                        print(f"{name}: permission error verified")
+        finally:
+            stop(server, signal.SIGTERM)
+            assert server.returncode == 0 and not socket.exists(), "socket cleanup failed"
+        print("Private runtime directory, socket collisions, and SIGTERM cleanup verified")
+
+
+if __name__ == "__main__":
+    main()

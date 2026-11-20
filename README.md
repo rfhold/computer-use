@@ -1,7 +1,7 @@
 # Computer Use MCP
 
-A Rust stdio MCP server and a separate Rust backend for Linux. The macOS
-backend is not implemented.
+A Rust stdio MCP server with separate native backends for Linux (Rust) and
+macOS (Swift).
 
 ```text
 MCP client ── stdio ── MCP server ── gRPC over Unix socket ── native backend
@@ -15,6 +15,8 @@ limits access to the current user. The backend does not authenticate processes
 that run as that user.
 
 ## Build and run
+
+### Linux
 
 On Linux, install a current stable Rust toolchain and [just](https://just.systems/).
 From the repository root:
@@ -44,6 +46,11 @@ The backend refuses to replace an entry at the socket path. On `Ctrl+C` or
 `SIGTERM`, it gives connections up to two seconds to close, then removes its
 socket. If a crash leaves a stale socket, confirm that no backend process uses
 it before removal.
+
+### macOS
+
+See the [macOS backend guide](native/macos/README.md) for build commands,
+screen capture permission, and smoke tests.
 
 ## Linux packages
 
@@ -80,8 +87,8 @@ package does not start a system service or change the Unix socket requirements.
 
 ## Screenshots
 
-Run the native backend from your Wayland desktop session so it has access to
-that session. The screenshot tools take no arguments:
+Run the native backend from your desktop session. The screenshot tools take
+no arguments:
 
 | Tool | Capture |
 | --- | --- |
@@ -89,7 +96,10 @@ that session. The screenshot tools take no arguments:
 | `screenshot_window` | The focused window |
 
 Both tools replace the desktop clipboard with the screenshot and return it
-as a PNG image in the MCP result. Keep the desktop helpers on the native
+as a PNG image in the MCP result. Both backends limit the PNG to 11 MiB.
+Only connect MCP clients you trust with the contents of your desktop.
+
+For Linux, use a Wayland session. Keep the desktop helpers on the native
 backend's `PATH`:
 
 - Niri: use Niri 25.11 or later.
@@ -98,11 +108,10 @@ backend's `PATH`:
   Use `wl-copy` from `wl-clipboard` 2.3.0 or later for `ext-data-control`
   support on KWin.
 
-Each capture has an eight-second backend deadline and an 11 MiB PNG limit.
-The backend deletes its temporary screenshot file. It does not clear the
+On Linux, each capture has an eight-second backend deadline. The backend
+deletes its temporary screenshot file. It does not clear the
 clipboard after capture. Niri can replace the clipboard even if the tool
-reports an error, such as a timeout or a PNG that exceeds the limit. Only
-connect MCP clients you trust with the contents of your desktop.
+reports an error, such as a timeout or a PNG that exceeds the limit.
 
 ## Repository layout
 
@@ -111,7 +120,7 @@ connect MCP clients you trust with the contents of your desktop.
 | `crates/mcp` | Stdio MCP server and gRPC client |
 | `crates/protocol` | Shared Rust protocol crate and generated gRPC bindings |
 | `native/linux` | Rust backend process and gRPC service for Linux |
-| `native/macos` | Reserved for a future macOS backend, likely Swift |
+| `native/macos` | Swift backend process and gRPC service for macOS |
 | `proto/` | Shared Protobuf service contract |
 
 ## Regenerate the Rust bindings
