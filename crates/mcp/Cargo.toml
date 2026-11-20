@@ -1,0 +1,25 @@
+[package]
+name = "computer-use-mcp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+computer-use-protocol.workspace = true
+rmcp = { version = "3.11.0", default-features = false, features = ["macros", "server", "transport-io"] }
+serde_json = "1"
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tonic.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+base64 = "0.22"
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio = { workspace = true, features = ["net"] }
+tower = { version = "0.5", features = ["util"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "process"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+computer-use-native = { path = "../../native/linux" }
+tokio-stream.workspace = true

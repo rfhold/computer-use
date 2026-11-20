@@ -1,0 +1,12 @@
+[package]
+name = "computer-use-protocol"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+prost = "0.14"
+tonic.workspace = true
+tonic-prost = "0.14.9"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }

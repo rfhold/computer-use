@@ -1,0 +1,9 @@
+version: v2
+modules:
+  - path: proto
+lint:
+  use:
+    - STANDARD
+  ignore_only:
+    SERVICE_SUFFIX:
+      - proto/computer_use/v1/backend.proto

@@ -1,0 +1,9 @@
+version: v2
+clean: true
+# Local plugins: protoc-gen-prost 0.5.0 and protoc-gen-tonic 0.5.0.
+plugins:
+  - local: ./target/buf-tools/bin/protoc-gen-prost
+    out: crates/protocol/src/generated
+  - local: ./target/buf-tools/bin/protoc-gen-tonic
+    out: crates/protocol/src/generated
+    opt: no_include

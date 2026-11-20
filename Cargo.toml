@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/protocol", "native/linux", "crates/mcp"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+computer-use-protocol = { path = "crates/protocol" }
+rustix = "1.1"
+tempfile = "3.27"
+tokio = "1"
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = "0.14.9"

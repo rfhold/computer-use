@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package computer_use.v1;
+
+service Backend {
+  rpc Status(StatusRequest) returns (StatusResponse);
+  rpc Screenshot(ScreenshotRequest) returns (ScreenshotResponse);
+}
+
+message StatusRequest {}
+
+message StatusResponse {
+  string platform = 1;
+}
+
+enum ScreenshotTarget {
+  SCREENSHOT_TARGET_UNSPECIFIED = 0;
+  SCREENSHOT_TARGET_FOCUSED_SCREEN = 1;
+  SCREENSHOT_TARGET_FOCUSED_WINDOW = 2;
+}
+
+message ScreenshotRequest {
+  ScreenshotTarget target = 1;
+}
+
+message ScreenshotResponse {
+  bytes png = 1;
+}
