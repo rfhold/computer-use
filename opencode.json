@@ -1,0 +1,14 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "computer_use": {
+        "type": "local",
+        "protocol": "2026-07-28",
+        "command": [
+          "./target/debug/computer-use-mcp"
+        ]
+      }
+    }
+  }
+}
