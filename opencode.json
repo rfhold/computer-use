@@ -6,7 +6,12 @@
         "type": "local",
         "protocol": "2026-07-28",
         "command": [
-          "./target/debug/computer-use-mcp"
+          "cargo",
+          "run",
+          "--quiet",
+          "--locked",
+          "-p",
+          "computer-use-mcp"
         ]
       }
     }

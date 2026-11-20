@@ -21,6 +21,7 @@ use tower::service_fn;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
 const SCREENSHOT_RPC_TIMEOUT: Duration = Duration::from_secs(10);
+const BACKEND_UNAVAILABLE: &str = "Native backend unavailable. Open Computer Use and retry.";
 
 pub(crate) struct ComputerUse {
     backend: BackendClient<Channel>,
@@ -53,6 +54,9 @@ impl ComputerUse {
         match tokio::time::timeout(RPC_TIMEOUT, backend.status(request)).await {
             Ok(Ok(response)) => {
                 CallToolResult::structured(json!({ "platform": response.into_inner().platform }))
+            }
+            Ok(Err(status)) if status.code() == Code::Unavailable => {
+                CallToolResult::error(vec![ContentBlock::text(BACKEND_UNAVAILABLE)])
             }
             Ok(Err(status)) => CallToolResult::error(vec![ContentBlock::text(format!(
                 "Native backend status request failed: {}",
@@ -98,9 +102,7 @@ impl ComputerUse {
                     }
                     "Backend returned an empty or oversized screenshot PNG".into()
                 }
-                Ok(Err(status)) if status.code() == Code::Unavailable => {
-                    "Native backend unavailable; start it from the desktop session".into()
-                }
+                Ok(Err(status)) if status.code() == Code::Unavailable => BACKEND_UNAVAILABLE.into(),
                 Ok(Err(status)) if status.code() == Code::Unimplemented => {
                     "Native backend does not support screenshots; update it and restart".into()
                 }

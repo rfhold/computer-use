@@ -7,11 +7,12 @@ struct LocalSocket {
     private let device: dev_t
     private let inode: ino_t
 
-    init(runtimeDirectory: String?) throws {
-        guard let runtimeDirectory, runtimeDirectory.hasPrefix("/"),
+    init(runtimeDirectory override: String?) throws {
+        let runtimeDirectory = try override ?? Self.systemRuntimeDirectory()
+        guard runtimeDirectory.hasPrefix("/"),
               !runtimeDirectory.utf8.contains(0)
         else {
-            throw SocketError("XDG_RUNTIME_DIR must be an absolute path")
+            throw SocketError("runtime directory (XDG_RUNTIME_DIR or system default) must be an absolute path")
         }
         // Strip trailing slashes and "." without resolving a final symlink.
         let directory = "/" + runtimeDirectory.split(separator: "/")
@@ -21,7 +22,7 @@ struct LocalSocket {
               info.st_mode & S_IFMT == S_IFDIR,
               info.st_uid == geteuid(), info.st_mode & 0o7777 == 0o700
         else {
-            throw SocketError("XDG_RUNTIME_DIR must be a real directory owned by this user with mode 0700")
+            throw SocketError("runtime directory \(directory) must be a real directory owned by this user with mode 0700")
         }
 
         let path = directory + "/computer-use.sock"
@@ -58,6 +59,20 @@ struct LocalSocket {
             throw error
         }
         transferred = true
+    }
+
+    private static func systemRuntimeDirectory() throws -> String {
+        let unavailable = SocketError("could not determine the macOS per-user temp directory")
+        let size = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
+        guard size > 1 else { throw unavailable }
+        var buffer = [UInt8](repeating: 0, count: size)
+        let written = buffer.withUnsafeMutableBytes {
+            confstr(_CS_DARWIN_USER_TEMP_DIR, $0.baseAddress?.assumingMemoryBound(to: CChar.self), size)
+        }
+        guard written > 1, written <= size, buffer[written - 1] == 0,
+              let directory = String(validating: buffer.prefix(written - 1), as: UTF8.self)
+        else { throw unavailable }
+        return directory
     }
 
     func remove() {

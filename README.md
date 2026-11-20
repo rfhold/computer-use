@@ -37,10 +37,11 @@ set a working directory, use the absolute path to `target/debug/computer-use-mcp
 instead. Call `backend_status` with no arguments. It returns
 `{"platform":"linux"}`.
 
-Both processes use `$XDG_RUNTIME_DIR/computer-use.sock`. Run them as the same
-user with the same `XDG_RUNTIME_DIR`. Use an absolute path to a directory that
-exists, belongs to that user, and has mode `0700`. The directory itself cannot
-be a symlink.
+Run both processes as the same user. They use `computer-use.sock` in the
+desktop session's `XDG_RUNTIME_DIR` or `/run/user/<uid>` if it is unset. You
+don't need to set it manually on a standard desktop session. If you override
+it, give both processes the same absolute path. The directory must already
+exist, belong to your user, have mode `0700`, and not be a symlink.
 
 The backend refuses to replace an entry at the socket path. On `Ctrl+C` or
 `SIGTERM`, it gives connections up to two seconds to close, then removes its
@@ -50,7 +51,7 @@ it before removal.
 ### macOS
 
 See the [macOS backend guide](native/macos/README.md) for build commands,
-screen capture permission, and smoke tests.
+the signed app package, screen capture permission, and smoke tests.
 
 ## Linux packages
 
@@ -82,8 +83,9 @@ Use only one autostart method. The app has no system tray icon yet.
 To disable XDG autostart for your user, put a `computer-use.desktop` file with
 `[Desktop Entry]` and `Hidden=true` in `${XDG_CONFIG_HOME:-$HOME/.config}/autostart/`.
 
-After install, point your MCP client at `/usr/bin/computer-use-mcp`. The
-package does not start a system service or change the Unix socket requirements.
+After install, open **Computer Use Backend** from the app menu if it isn't
+already running and point your MCP client at `/usr/bin/computer-use-mcp`.
+The helper does not start the app or require a system service.
 
 ## Screenshots
 

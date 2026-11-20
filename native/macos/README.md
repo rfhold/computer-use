@@ -8,19 +8,49 @@ swift build --package-path native/macos
 cargo build -p computer-use-mcp
 ```
 
-Run both processes as the same user from a logged-in desktop session. Give
-both processes the same short, absolute `XDG_RUNTIME_DIR`. The directory
-must belong to your user, have mode `0700`, and not be a symlink. There is no
-TCP fallback.
+Run both processes as the same user from a logged-in desktop session. By
+default they use `computer-use.sock` in the system's per-user temp directory.
+If you set `XDG_RUNTIME_DIR`, give both processes the same short, absolute
+path. The directory must already exist, belong to your user, have mode
+`0700`, and not be a symlink. There is no TCP fallback.
 
 ```sh
-export XDG_RUNTIME_DIR="$(mktemp -d /tmp/cu.XXXXXX)"
 native/macos/.build/debug/ComputerUseMacOS
 ```
 
-Pass the same directory to your MCP client when it launches
-`target/debug/computer-use-mcp`. Invoke `backend_status` to check that
+Point your MCP client at `target/debug/computer-use-mcp`.
+Invoke `backend_status` to check that
 the result is `{"platform":"macos"}`.
+
+## Signed app
+
+Install `just` and `jq`. Use an Apple Development certificate and its private
+key from your macOS Keychain. To list valid identities:
+
+```sh
+security find-identity -v -p codesigning
+```
+
+Set `COMPUTER_USE_MACOS_SIGN_IDENTITY` to the certificate's SHA-1 hash or
+its exact name if that name is unique. Run `just package macos`. The recipe
+rejects missing or ambiguous identities and does not use ad hoc signatures.
+It writes `target/packages/Computer Use.app`. Use the same certificate for
+successive builds. This package is for local development, not notarized
+distribution.
+
+Copy the bundle to a stable path such as `~/Applications/Computer Use.app`.
+Open it in Finder or with `open` so macOS identifies the bundle during screen
+capture permission checks:
+
+```sh
+app="$HOME/Applications/Computer Use.app"
+open "$app"
+```
+
+Point the MCP client at `Contents/Helpers/computer-use-mcp` inside the
+installed app. No environment variables are needed. If the helper says to
+open Computer Use, open the app and retry. To quit the app, select
+**Computer Use** in Activity Monitor and choose **Quit**.
 
 ## Screen capture
 
@@ -58,6 +88,31 @@ python3 native/macos/smoke.py --screenshots
 
 The capture checks replace the pasteboard. They compare its PNG bytes to
 the MCP result without saving or printing an image.
+
+### Verify an app update
+
+Use the same `COMPUTER_USE_MACOS_SIGN_IDENTITY` for both builds. Set
+`COMPUTER_USE_MACOS_BUILD_VERSION` to a different integer for each build
+so the bundles have distinct build versions. Keep a copy of each bundle.
+Compare the `designated =>` line for each copy:
+
+```sh
+codesign -d -r- "/path/to/first/Computer Use.app"
+codesign -d -r- "/path/to/second/Computer Use.app"
+```
+
+Install the first bundle at your chosen path and launch it with `open` as
+shown above. Grant Computer Use screen capture permission. Quit and reopen
+the app if macOS asks. Confirm capture works with the first build:
+
+```sh
+python3 native/macos/smoke.py --app "$app" --screenshots
+```
+
+Focus a normal window before each test. The test replaces the pasteboard.
+Quit the first build. Replace it with the second bundle at the same path.
+Open the second build. Run the same smoke test again. Permission retention
+passes only if both captures work without another grant.
 
 ## Regenerate Swift bindings
 

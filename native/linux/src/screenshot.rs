@@ -77,7 +77,7 @@ pub(crate) async fn capture(target: ScreenshotTarget) -> Result<Vec<u8>, Status>
     let deadline = Instant::now() + CAPTURE_TIMEOUT;
     let desktop = Desktop::detect()?;
     let socket = local_socket_path()
-        .map_err(|_| Status::failed_precondition("A private XDG_RUNTIME_DIR is required"))?;
+        .map_err(|_| Status::failed_precondition("A private runtime directory is required"))?;
     let temporary = tempfile::Builder::new()
         .prefix("computer-use-screenshot-")
         .permissions(std::fs::Permissions::from_mode(0o700))

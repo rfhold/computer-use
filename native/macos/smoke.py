@@ -67,12 +67,36 @@ def check_screenshot(client, request_id, name):
     print(f"{name}: MCP PNG matches clipboard ({len(png)} bytes)")
 
 
+def check_mcp(mcp, env, args):
+    with subprocess.Popen(
+        [mcp], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    ) as client:
+        discovery = request(client, 1, "server/discover")
+        assert VERSION in discovery["supportedVersions"], discovery
+        result = request(client, 2, "tools/call", name="backend_status")
+        assert not result.get("isError") and result["structuredContent"] == {"platform": "macos"}, result
+        print('backend_status: {"platform":"macos"}')
+        if args.screenshots:
+            check_screenshot(client, 3, "screenshot_window")
+            check_screenshot(client, 4, "screenshot_screen")
+        if args.expect_denied:
+            for request_id, name in enumerate(("screenshot_window", "screenshot_screen"), 3):
+                denied = request(client, request_id, "tools/call", name=name)
+                assert denied["isError"] and "Screen & System Audio Recording" in denied["content"][0]["text"]
+                print(f"{name}: permission error verified")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--app", type=Path, help="check an already open app bundle")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--screenshots", action="store_true", help="capture and replace the clipboard")
     mode.add_argument("--expect-denied", action="store_true", help="check both tools without screen capture permission")
     args = parser.parse_args()
+    if args.app:
+        check_mcp(args.app.resolve() / "Contents/Helpers/computer-use-mcp", os.environ, args)
+        return
+
     backend = ROOT / "native/macos/.build/debug/ComputerUseMacOS"
     mcp = ROOT / "target/debug/computer-use-mcp"
     with tempfile.TemporaryDirectory(prefix="cu.") as directory:
@@ -100,22 +124,7 @@ def main():
             inode = socket.lstat().st_ino
             expect_failure(backend, env, "bind")
             assert socket.lstat().st_ino == inode
-            with subprocess.Popen(
-                [mcp], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-            ) as client:
-                discovery = request(client, 1, "server/discover")
-                assert VERSION in discovery["supportedVersions"], discovery
-                result = request(client, 2, "tools/call", name="backend_status")
-                assert not result.get("isError") and result["structuredContent"] == {"platform": "macos"}, result
-                print('backend_status: {"platform":"macos"}')
-                if args.screenshots:
-                    check_screenshot(client, 3, "screenshot_window")
-                    check_screenshot(client, 4, "screenshot_screen")
-                if args.expect_denied:
-                    for request_id, name in enumerate(("screenshot_window", "screenshot_screen"), 3):
-                        denied = request(client, request_id, "tools/call", name=name)
-                        assert denied["isError"] and "Screen & System Audio Recording" in denied["content"][0]["text"]
-                        print(f"{name}: permission error verified")
+            check_mcp(mcp, env, args)
         finally:
             stop(server, signal.SIGTERM)
             assert server.returncode == 0 and not socket.exists(), "socket cleanup failed"

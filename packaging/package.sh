@@ -14,11 +14,12 @@ need() {
     done
 }
 
-[[ $# == 1 ]] || die "usage: $0 arch|debian"
+[[ $# == 1 ]] || die "usage: $0 arch|debian|macos"
 format=$1
 case "$format" in
     arch|debian) ;;
-    *) die "usage: $0 arch|debian" ;;
+    macos) exec bash "$(dirname -- "${BASH_SOURCE[0]}")/macos/package.sh" ;;
+    *) die "usage: $0 arch|debian|macos" ;;
 esac
 
 [[ $(uname -s) == Linux ]] || die "packages must be built natively on Linux"

@@ -423,16 +423,37 @@ async fn isolated_backend() {
 async fn stalled_backend_returns_a_tool_error() {
     let dir = runtime_dir();
     let _stalled = UnixListener::bind(dir.path().join(SOCKET_FILENAME)).unwrap();
-    assert_status_tool_error(dir.path()).await;
+    assert_status_tool_error(dir.path(), "Native backend status request").await;
 }
 
 #[tokio::test]
 async fn missing_backend_returns_a_tool_error() {
     let dir = runtime_dir();
-    assert_status_tool_error(dir.path()).await;
+    let mut client = StdioClient::spawn(dir.path());
+    let discovery = client.request(1, "server/discover", json!({})).await;
+    assert!(
+        discovery["supportedVersions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(VERSION))
+    );
+    for (id, name) in [(2, "backend_status"), (3, "screenshot_screen")] {
+        let call = client
+            .request(id, "tools/call", json!({ "name": name }))
+            .await;
+        assert_eq!(call["isError"], true, "{call}");
+        assert!(
+            call["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Open Computer Use and retry."),
+            "{call}"
+        );
+    }
+    client.close().await;
 }
 
-async fn assert_status_tool_error(dir: &Path) {
+async fn assert_status_tool_error(dir: &Path, expected: &str) {
     let mut client = StdioClient::spawn(dir);
     let call = client
         .request(1, "tools/call", json!({ "name": "backend_status" }))
@@ -442,7 +463,7 @@ async fn assert_status_tool_error(dir: &Path) {
         call["content"][0]["text"]
             .as_str()
             .unwrap()
-            .starts_with("Native backend status request"),
+            .contains(expected),
         "{call}"
     );
     client.close().await;
@@ -458,25 +479,25 @@ async fn invalid_runtime_dir_is_reported_only_on_stderr() {
     symlink(&dir, &link).unwrap();
     let link_with_trailing_dot = link.join(".");
 
-    assert_startup_error(None, "not set").await;
-    assert_startup_error(Some(Path::new("relative")), "absolute path").await;
-    assert_startup_error(Some(&link_with_trailing_dot), "not a symlink").await;
+    assert_startup_error(Path::new(""), "absolute path").await;
+    assert_startup_error(Path::new("relative"), "absolute path").await;
+    assert_startup_error(&link_with_trailing_dot, "not a symlink").await;
 
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o750)).unwrap();
-    assert_startup_error(Some(&dir), "mode 0700").await;
+    assert_startup_error(&dir, "mode 0700").await;
 }
 
-async fn assert_startup_error(dir: Option<&Path>, message: &str) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_computer-use-mcp"));
-    let child = match dir {
-        Some(dir) => command.env(RUNTIME_DIR_ENV, dir),
-        None => command.env_remove(RUNTIME_DIR_ENV),
-    }
-    .kill_on_drop(true);
-    let output = timeout(TEST_TIMEOUT, child.output())
-        .await
-        .unwrap()
-        .unwrap();
+async fn assert_startup_error(dir: &Path, message: &str) {
+    let output = timeout(
+        TEST_TIMEOUT,
+        Command::new(env!("CARGO_BIN_EXE_computer-use-mcp"))
+            .env(RUNTIME_DIR_ENV, dir)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert!(!output.status.success(), "invalid config was accepted");
     assert!(output.stdout.is_empty(), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);

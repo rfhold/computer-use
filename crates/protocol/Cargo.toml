@@ -10,3 +10,6 @@ tonic-prost = "0.14.9"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
