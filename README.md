@@ -1,0 +1,147 @@
+# Computer Use MCP
+
+A Rust stdio MCP server and a separate Rust backend for Linux. The macOS
+backend is not implemented.
+
+```text
+MCP client ── stdio ── MCP server ── gRPC over Unix socket ── native backend
+```
+
+The native backend takes screenshots but does not control the desktop. The
+server does not expose a Streamable HTTP endpoint yet.
+
+The backend listens on a Unix socket, not a TCP port. The runtime directory
+limits access to the current user. The backend does not authenticate processes
+that run as that user.
+
+## Build and run
+
+On Linux, install a current stable Rust toolchain and [just](https://just.systems/).
+From the repository root:
+
+```sh
+just build
+```
+
+Start the native process from the repository root:
+
+```sh
+cargo run -p computer-use-native
+```
+
+Leave it running and configure your MCP client to launch
+`cargo run -p computer-use-mcp` from the repository root. If the client cannot
+set a working directory, use the absolute path to `target/debug/computer-use-mcp`
+instead. Call `backend_status` with no arguments. It returns
+`{"platform":"linux"}`.
+
+Both processes use `$XDG_RUNTIME_DIR/computer-use.sock`. Run them as the same
+user with the same `XDG_RUNTIME_DIR`. Use an absolute path to a directory that
+exists, belongs to that user, and has mode `0700`. The directory itself cannot
+be a symlink.
+
+The backend refuses to replace an entry at the socket path. On `Ctrl+C` or
+`SIGTERM`, it gives connections up to two seconds to close, then removes its
+socket. If a crash leaves a stale socket, confirm that no backend process uses
+it before removal.
+
+## Linux packages
+
+Build on the target distro and architecture, or in a matching container or
+VM. These recipes do not cross-compile. The ARM packages target 64-bit ARM.
+
+| Target | Architectures | Build command |
+| --- | --- | --- |
+| Arch Linux / Arch Linux ARM | `x86_64`, `aarch64` | `just package arch` |
+| Debian 13 | `amd64`, `arm64` | `just package debian` |
+
+Install `base-devel` for Arch builds and run the recipe as a non-root user.
+Install `build-essential`, `binutils`,
+and `dpkg-dev` for Debian builds. Both need `just`, `jq`, `desktop-file-utils`,
+and a current stable Rust toolchain.
+
+The recipes place package files under `target/packages/`. Install the file
+that matches your system with `pacman -U` on Arch. On Debian, pass the local
+`.deb` path to `apt install` with a `./` prefix or use an absolute path.
+Screenshot helpers are separate packages. On Debian, Spectacle is
+`kde-spectacle`. Debian 13 ships `wl-clipboard` 2.2.1; the KDE adapter requires
+2.3.0 or newer.
+
+Packages include both binaries, an app menu entry and icon, and an XDG
+Autostart entry. The native backend starts at desktop login on sessions that
+support XDG Autostart. If your Niri session does not process those entries, add
+`spawn-at-startup "/usr/bin/computer-use-native"` to your Niri config.
+Use only one autostart method. The app has no system tray icon yet.
+To disable XDG autostart for your user, put a `computer-use.desktop` file with
+`[Desktop Entry]` and `Hidden=true` in `${XDG_CONFIG_HOME:-$HOME/.config}/autostart/`.
+
+After install, point your MCP client at `/usr/bin/computer-use-mcp`. The
+package does not start a system service or change the Unix socket requirements.
+
+## Screenshots
+
+Run the native backend from your Wayland desktop session so it has access to
+that session. The screenshot tools take no arguments:
+
+| Tool | Capture |
+| --- | --- |
+| `screenshot_screen` | The entire focused monitor, not all monitors |
+| `screenshot_window` | The focused window |
+
+Both tools replace the desktop clipboard with the screenshot and return it
+as a PNG image in the MCP result. Keep the desktop helpers on the native
+backend's `PATH`:
+
+- Niri: use Niri 25.11 or later.
+- KDE Plasma Bigscreen: use Spectacle with a KWin version that supports
+  noninteractive active-screen capture (ScreenShot2 API version 2 or later).
+  Use `wl-copy` from `wl-clipboard` 2.3.0 or later for `ext-data-control`
+  support on KWin.
+
+Each capture has an eight-second backend deadline and an 11 MiB PNG limit.
+The backend deletes its temporary screenshot file. It does not clear the
+clipboard after capture. Niri can replace the clipboard even if the tool
+reports an error, such as a timeout or a PNG that exceeds the limit. Only
+connect MCP clients you trust with the contents of your desktop.
+
+## Repository layout
+
+| Path | Role |
+| --- | --- |
+| `crates/mcp` | Stdio MCP server and gRPC client |
+| `crates/protocol` | Shared Rust protocol crate and generated gRPC bindings |
+| `native/linux` | Rust backend process and gRPC service for Linux |
+| `native/macos` | Reserved for a future macOS backend, likely Swift |
+| `proto/` | Shared Protobuf service contract |
+
+## Regenerate the Rust bindings
+
+Cargo uses the Rust bindings checked into the repository. It does not require
+Buf or `protoc` for normal builds.
+
+To regenerate after a schema change, install the [Buf CLI](https://buf.build/docs/cli/installation/).
+From the repository root, install the local plugins and run Buf:
+
+```sh
+just proto-tools
+just proto
+```
+
+## Protocol and transport
+
+The MCP server uses the Rust MCP SDK (`rmcp`) and the
+[MCP stdio transport](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio).
+The native backend does not depend on MCP. Both processes use the same Protobuf
+contract.
+
+The integration tests exercise `server/discover`, `tools/list`, and
+`tools/call` over stdio with MCP `2026-07-28`.
+
+The target revision for Streamable HTTP is
+[MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http).
+
+## Checks
+
+```sh
+just check
+```

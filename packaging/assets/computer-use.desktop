@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Computer Use Backend
+Comment=Start the desktop backend for Computer Use MCP
+Exec=/usr/bin/computer-use-native
+TryExec=/usr/bin/computer-use-native
+Icon=computer-use
+Terminal=false
+Categories=Utility;

@@ -1,0 +1,22 @@
+pkgname=computer-use
+pkgver=${COMPUTER_USE_VERSION:?run packaging/package.sh arch}
+pkgrel=1
+pkgdesc='Linux desktop backend and stdio MCP server for Computer Use'
+arch=("${COMPUTER_USE_ARCH:?run packaging/package.sh arch}")
+depends=('glibc' 'libgcc')
+optdepends=('niri: screenshots on Niri'
+            'spectacle: screenshots on KDE Plasma'
+            'wl-clipboard: copy KDE Plasma screenshots to the clipboard')
+options=('!buildflags' '!debug')
+backup=('etc/xdg/autostart/computer-use.desktop')
+
+# shellcheck source=packaging/common.sh
+source "${COMPUTER_USE_REPO:?run packaging/package.sh arch}/packaging/common.sh"
+
+build() {
+    build_binaries "$COMPUTER_USE_REPO" "$srcdir/cargo" "$COMPUTER_USE_RUST_TARGET"
+}
+
+package() {
+    install_files "$COMPUTER_USE_REPO" "$srcdir/cargo/$COMPUTER_USE_RUST_TARGET/release" "$pkgdir"
+}
