@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Dispatch
 import Foundation
@@ -6,16 +7,42 @@ import GRPCNIOTransportHTTP2
 
 @main
 struct BackendMain {
+    @MainActor
     static func main() async {
-        do {
-            try await run()
-        } catch {
-            FileHandle.standardError.write(Data("macOS backend: \(error.localizedDescription)\n".utf8))
-            exit(EXIT_FAILURE)
+        if Bundle.main.object(forInfoDictionaryKey: "CFBundlePackageType") as? String == "APPL" {
+            runApplication()
+        } else {
+            exit(await runBackend())
         }
     }
 
-    private static func run() async throws {
+    @MainActor
+    private static func runApplication() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let menu = MenuBar()
+        app.delegate = menu
+        Task {
+            let status = await runBackend(menu: menu)
+            menu.finishTermination()
+            exit(status)
+        }
+        app.run()
+    }
+
+    @MainActor
+    private static func runBackend(menu: MenuBar? = nil) async -> Int32 {
+        do {
+            try await run(menu: menu)
+            return EXIT_SUCCESS
+        } catch {
+            FileHandle.standardError.write(Data("macOS backend: \(error.localizedDescription)\n".utf8))
+            return EXIT_FAILURE
+        }
+    }
+
+    @MainActor
+    private static func run(menu: MenuBar?) async throws {
         let socket = try LocalSocket(runtimeDirectory: ProcessInfo.processInfo.environment["XDG_RUNTIME_DIR"])
         defer { socket.remove() }
         let transport = HTTP2ServerTransport.Posix(
@@ -24,19 +51,21 @@ struct BackendMain {
         )
         let server = GRPCServer(transport: transport, services: [BackendService()])
         let serving = Task { try await server.serve() }
+        let shutdown: @Sendable () -> Void = {
+            server.beginGracefulShutdown()
+            DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(2)) {
+                serving.cancel()
+            }
+        }
         let signals = [SIGINT, SIGTERM].map { signalNumber in
             signal(signalNumber, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .global())
-            source.setEventHandler {
-                server.beginGracefulShutdown()
-                DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(2)) {
-                    serving.cancel()
-                }
-            }
+            source.setEventHandler(handler: shutdown)
             source.activate()
             return source
         }
         defer { signals.forEach { $0.cancel() } }
+        menu?.install(shutdown: shutdown)
         try await serving.value
     }
 }

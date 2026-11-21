@@ -56,8 +56,12 @@ open "$app"
 
 Point the MCP client at `Contents/Helpers/computer-use-mcp` inside the
 installed app. No environment variables are needed. If the helper says to
-open Computer Use, open the app and retry. To quit the app, select
-**Computer Use** in Activity Monitor and choose **Quit**.
+open Computer Use, open the app and retry.
+
+Computer Use appears in the macOS menu bar. On first launch, it registers
+to start at login. If macOS asks for approval, open **Login Items Settings**
+from the menu. Use **Launch at Login** to change the preference and
+**Quit Computer Use** to stop the backend without changing that preference.
 
 ### Publish the ZIP
 
