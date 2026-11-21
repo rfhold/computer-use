@@ -178,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "computer-use-mcp"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64",
  "computer-use-native",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "computer-use-native"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "computer-use-protocol",
  "ksni",
@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "computer-use-protocol"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "libc",
  "prost",
