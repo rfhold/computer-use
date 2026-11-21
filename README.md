@@ -87,6 +87,59 @@ After install, open **Computer Use Backend** from the app menu if it isn't
 already running and point your MCP client at `/usr/bin/computer-use-mcp`.
 The helper does not start the app or require a system service.
 
+### Publish Linux packages to Forgejo
+
+Build all three release packages from the same revision. Put the Debian
+`amd64` and `arm64` packages and the Arch `x86_64` package in `target/packages/`.
+The publish command needs `dpkg-deb` (from `dpkg`) and `bsdtar` (from `libarchive`).
+
+```sh
+just publish linux --dry-run
+```
+
+The dry run validates the package metadata and lists the upload destinations
+without contacting Forgejo. For a live upload, provide a Forgejo token with
+package write access through `FORGEJO_ACCESS_TOKEN`:
+
+```sh
+just publish linux
+```
+
+Forgejo hosts both Debian packages under `rfhold/debian`, in `trixie/main`,
+and the Arch package under the `rfhold/arch/computer-use` group. Forgejo
+provides the repository signatures; this command does not need a signing key.
+The command does not overwrite an existing file or resume a partial upload.
+After a partial upload, a rerun stops at the first file Forgejo already has
+with HTTP `409`. Check the Forgejo package files and indexes first. Use the
+[Debian](https://forgejo.org/docs/v14.0/user/packages/debian/) or
+[Arch](https://forgejo.org/docs/v14.0/user/packages/arch/) upload instructions
+for each missing file. Keep the accepted files in place.
+
+For Debian clients, use this source with the
+[Forgejo Debian public key](https://git.holdenitdown.net/api/packages/rfhold/debian/repository.key).
+Verify the key fingerprint before you install it at the `signed-by` path.
+The current primary fingerprint is `079DAB356BC9ADAC153D0CA391CC5E7E0C22DBF9`.
+
+```text
+deb [signed-by=/etc/apt/keyrings/rfhold-debian.asc] https://git.holdenitdown.net/api/packages/rfhold/debian trixie main
+```
+
+For Arch clients, verify the fingerprint of the
+[Forgejo Arch public key](https://git.holdenitdown.net/api/packages/rfhold/arch/repository.key)
+before you import and locally sign it with `pacman-key`. The current primary
+fingerprint is `CCB4720047B4EC562427C25900CE9E4919AD3CB3`. Add this entry to
+`/etc/pacman.conf`:
+
+```ini
+[rfhold.computer-use.git.holdenitdown.net]
+SigLevel = Required
+Server = https://git.holdenitdown.net/api/packages/rfhold/arch/computer-use/$arch
+```
+
+Use `apt install computer-use` or `pacman -S computer-use` after the package
+manager refreshes its indexes. Clients need direct access to Forgejo. The
+public Git hostname redirects to GitHub outside the homelab.
+
 ## Screenshots
 
 Run the native backend from your desktop session. The screenshot tools take

@@ -19,5 +19,11 @@ proto:
 package distro:
     ./packaging/package.sh {{ quote(distro) }}
 
-publish platform:
-    @case {{ quote(platform) }} in macos) bash packaging/macos/package.sh --upload ;; *) echo 'usage: just publish macos' >&2; exit 1 ;; esac
+publish platform mode="":
+    #!/usr/bin/env bash
+    case {{ quote(platform) }}:{{ quote(mode) }} in
+        macos:) exec bash packaging/macos/package.sh --upload ;;
+        linux:) exec bash packaging/publish-linux.sh ;;
+        linux:--dry-run) exec bash packaging/publish-linux.sh --dry-run ;;
+        *) echo 'usage: just publish macos | just publish linux [--dry-run]' >&2; exit 1 ;;
+    esac
