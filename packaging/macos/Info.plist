@@ -7,7 +7,7 @@
     <key>CFBundleExecutable</key>
     <string>ComputerUseMacOS</string>
     <key>CFBundleIdentifier</key>
-    <string>net.holdenitdown.computer-use</string>
+    <string>dev.rholden.computer-use</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>

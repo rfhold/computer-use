@@ -24,21 +24,28 @@ the result is `{"platform":"macos"}`.
 
 ## Signed app
 
-Install `just` and `jq`. Use an Apple Development certificate and its private
-key from your macOS Keychain. To list valid identities:
+Install `just` and `jq`. Import the Developer ID Application certificate and
+its private key into your Keychain. OpenBao stores the release credentials
+under `kv/release/apple/H3VAV2NQ3Z/`.
+
+List the identities. Create a local `notarytool` profile with the team API key.
+Keep the private key outside the repository:
 
 ```sh
 security find-identity -v -p codesigning
+xcrun notarytool store-credentials computer-use-release \
+  --key /path/to/AuthKey.p8 --key-id "$KEY_ID" --issuer "$ISSUER_ID"
 ```
 
-Set `COMPUTER_USE_MACOS_SIGN_IDENTITY` to the certificate's SHA-1 hash or
-its exact name if that name is unique. Run `just package macos`. The recipe
-rejects missing or ambiguous identities and does not use ad hoc signatures.
-It writes `target/packages/Computer Use.app`. Use the same certificate for
-successive builds. This package is for local development, not notarized
-distribution.
+Set `COMPUTER_USE_MACOS_SIGN_IDENTITY` to the identity's SHA-1 hash or its
+unique exact name. Set `COMPUTER_USE_MACOS_NOTARY_PROFILE` to
+`computer-use-release`. Run `just package macos`. The recipe signs and
+notarizes the app, staples its ticket, and checks Gatekeeper. It writes
+`target/packages/computer-use-<version>-macos-<arch>.zip` and prints the SHA-256.
+The version comes from Cargo. Use the same identity for successive builds.
 
-Copy the bundle to a stable path such as `~/Applications/Computer Use.app`.
+Extract the archive. Copy the bundle to a stable path such as
+`~/Applications/Computer Use.app`.
 Open it in Finder or with `open` so macOS identifies the bundle during screen
 capture permission checks:
 
@@ -51,6 +58,16 @@ Point the MCP client at `Contents/Helpers/computer-use-mcp` inside the
 installed app. No environment variables are needed. If the helper says to
 open Computer Use, open the app and retry. To quit the app, select
 **Computer Use** in Activity Monitor and choose **Quit**.
+
+### Publish the ZIP
+
+Export `FORGEJO_ACCESS_TOKEN` with the `write:package` scope. Run
+`just publish macos` to upload the ZIP to the Forgejo Generic Package Registry.
+The command uses the ZIP already on disk. It does not rebuild the app or
+overwrite a published file.
+
+Pin the uploaded ZIP's SHA-256 in the Homebrew cask. A fresh build of the same
+version can have a different checksum, so use the exact ZIP you publish.
 
 ## Screen capture
 

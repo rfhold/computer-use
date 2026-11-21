@@ -18,3 +18,6 @@ proto:
 
 package distro:
     ./packaging/package.sh {{ quote(distro) }}
+
+publish platform:
+    @case {{ quote(platform) }} in macos) bash packaging/macos/package.sh --upload ;; *) echo 'usage: just publish macos' >&2; exit 1 ;; esac
