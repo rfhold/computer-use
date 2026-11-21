@@ -1,5 +1,9 @@
 #[cfg(target_os = "linux")]
+mod autostart;
+#[cfg(target_os = "linux")]
 mod socket;
+#[cfg(target_os = "linux")]
+mod tray;
 
 #[cfg(target_os = "linux")]
 use computer_use_native::NativeBackend;
@@ -12,7 +16,7 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 use tokio::{
     signal::unix::{SignalKind, signal},
-    sync::oneshot,
+    sync::{mpsc, oneshot},
     time::timeout,
 };
 #[cfg(target_os = "linux")]
@@ -25,6 +29,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut sigint = signal(SignalKind::interrupt())?;
     let mut sigterm = signal(SignalKind::terminate())?;
     let (incoming, _cleanup) = socket::bind(socket)?;
+    let (quit, mut quit_requested) = mpsc::channel(1);
+    let _tray = tokio::spawn(tray::register(quit));
     let (shutdown, notified) = oneshot::channel();
     let server = Server::builder()
         .add_service(
@@ -39,6 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         result = &mut server => return Ok(result?),
         _ = sigint.recv() => {}
         _ = sigterm.recv() => {}
+        Some(()) = quit_requested.recv() => {}
     }
     let _ = shutdown.send(());
     if let Ok(result) = timeout(Duration::from_secs(2), server).await {

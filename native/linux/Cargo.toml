@@ -8,7 +8,9 @@ computer-use-protocol.workspace = true
 tonic.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ksni = "0.3.7"
 rustix = { workspace = true, features = ["fs", "process"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 tokio-stream.workspace = true
+zbus = { version = "5.19", default-features = false, features = ["tokio"] }

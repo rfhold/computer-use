@@ -35,6 +35,11 @@ fn backend(dir: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_computer-use-native"));
     command
         .env(RUNTIME_DIR_ENV, dir)
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", dir.join("absent-bus").display()),
+        )
+        .env("XDG_CONFIG_DIRS", dir.join("xdg-system"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -81,7 +86,12 @@ async fn stop_backend(child: Child, signal: Signal) {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .all(|line| line.starts_with("computer-use: could not register tray icon: ")),
+        "{output:?}"
+    );
 }
 
 async fn assert_bind_conflict(dir: &Path) {

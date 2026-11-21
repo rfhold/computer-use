@@ -43,10 +43,10 @@ don't need to set it manually on a standard desktop session. If you override
 it, give both processes the same absolute path. The directory must already
 exist, belong to your user, have mode `0700`, and not be a symlink.
 
-The backend refuses to replace an entry at the socket path. On `Ctrl+C` or
-`SIGTERM`, it gives connections up to two seconds to close, then removes its
-socket. If a crash leaves a stale socket, confirm that no backend process uses
-it before removal.
+The backend refuses to replace an entry at the socket path. On `Ctrl+C`,
+`SIGTERM`, or **Quit** from the tray, it gives connections up to two seconds
+to close, then removes its socket. If a crash leaves a stale socket, confirm
+that no backend process uses it before removal.
 
 ### macOS
 
@@ -77,11 +77,24 @@ Screenshot helpers are separate packages. On Debian, Spectacle is
 
 Packages include both binaries, an app menu entry and icon, and an XDG
 Autostart entry. The native backend starts at desktop login on sessions that
-support XDG Autostart. If your Niri session does not process those entries, add
+support XDG Autostart. It does not start at system boot.
+
+The **Computer Use** tray icon needs a StatusNotifierItem host. KDE Plasma
+provides one. On Niri, use a panel with tray support, such as Waybar with its
+`tray` module. The backend still works without a tray host.
+
+- **Launch at Login** changes the per-user XDG Autostart preference. The tray
+  leaves custom entries and symlinks untouched and disables the toggle when
+  it cannot safely manage the preference.
+- **Quit** stops the backend for this session. It does not change the login
+  preference.
+
+If your Niri session does not process XDG Autostart, add
 `spawn-at-startup "/usr/bin/computer-use-native"` to your Niri config.
-Use only one autostart method. The app has no system tray icon yet.
-To disable XDG autostart for your user, put a `computer-use.desktop` file with
-`[Desktop Entry]` and `Hidden=true` in `${XDG_CONFIG_HOME:-$HOME/.config}/autostart/`.
+Use only one autostart method. The tray toggle does not change Niri config.
+Without a tray, disable XDG Autostart for your user with a
+`computer-use.desktop` file that contains `[Desktop Entry]` and `Hidden=true`
+on separate lines in `${XDG_CONFIG_HOME:-$HOME/.config}/autostart/`.
 
 After install, open **Computer Use Backend** from the app menu if it isn't
 already running and point your MCP client at `/usr/bin/computer-use-mcp`.
