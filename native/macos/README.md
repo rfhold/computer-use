@@ -19,8 +19,8 @@ native/macos/.build/debug/ComputerUseMacOS
 ```
 
 Point your MCP client at `target/debug/computer-use-mcp`.
-Invoke `backend_status` to check that
-the result is `{"platform":"macos"}`.
+Invoke `backend_status` to check that it reports `platform: macos`.
+The current helper also reports the backend's `interaction` capabilities.
 
 ## Signed app
 
@@ -91,12 +91,54 @@ Both tools use ScreenCaptureKit and copy the same PNG bytes they return to
 the general pasteboard. They do not write temporary image files. A capture
 that finishes after eight seconds does not replace the pasteboard.
 
+## Desktop interaction
+
+The new tools use the same local app and helper as the legacy screenshots.
+Call `backend_status` to check the `interaction` capabilities after launch.
+
+| Tools | macOS permission |
+| --- | --- |
+| `capture`, `wait_for_change` | Screen & System Audio Recording |
+| `move_pointer`, `click`, `drag`, `scroll`, `pointer_down` | Screen & System Audio Recording and Accessibility |
+| `press_keys`, `type_text`, `key_down` | Accessibility |
+
+If `backend_status` reports `requires_permission` for input, choose
+**Enable Desktop Input…** from the Computer Use menu. Allow Computer Use
+in **System Settings > Privacy & Security > Accessibility**. Restart the
+app if macOS requests it. RPCs do not prompt for Accessibility permission.
+For screen capture, check **Screen & System Audio Recording** in the same
+settings area. The legacy screenshot tools keep their first-use prompt.
+
+The new capture and wait tools never change the pasteboard. A capture ID
+refers to one display and its top-left image pixels. Take a fresh capture
+if the display layout changes or an ID expires. Visual waits compare each
+sample with the baseline on the same display, even if focus changes.
+Window-relative capture, input, and waits are not part of the new tools on
+macOS. The legacy window screenshot still works.
+
+Keyboard input goes to the app with focus. `Meta` means Command and `Alt`
+means Option. Printable chord keys depend on the active keyboard layout.
+`type_text` uses native Unicode events, with no implicit submit or clipboard
+fallback. Some apps and secure fields do not accept these events.
+
+Holds belong to the MCP helper instance that creates them. They expire
+after five seconds by default or at the requested timeout. Use
+`release_hold` or `release_all` from the same helper to release them sooner.
+Normal backend shutdown also attempts to release each held input. If
+macOS revokes permission during a hold, the backend cannot guarantee the
+release.
+
+Input shares the user's pointer and focus. A dispatch receipt does not
+confirm what the target app did. Observe the app before a retry after a
+partial or uncertain action.
+
 ## Verify
 
 Run the smoke test with Python 3.9 or later after both builds:
 
 ```sh
-python3 native/macos/smoke.py
+swift test --package-path native/macos --force-resolved-versions
+python3 native/macos/smoke.py --expect-interaction
 ```
 
 If screen capture permission is absent, pass `--expect-denied` to check
@@ -109,6 +151,15 @@ python3 native/macos/smoke.py --screenshots
 
 The capture checks replace the pasteboard. They compare its PNG bytes to
 the MCP result without saving or printing an image.
+
+`--expect-interaction` checks the tool list, permission states, and safe
+rejections. It does not send desktop events or request permissions. For a
+live test, launch a disposable bundle with a distinct bundle identifier and
+the same short, private `XDG_RUNTIME_DIR` for the app and helper. Use a
+scratch window and confirm its focus before each input call. Test the fresh
+capture, exact pointer position, literal text, hold release, and a visual wait
+against that window. Quit the fixture when done. Do not replace the
+installed app for this test.
 
 ### Verify an app update
 

@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "computer-use-mcp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64",
  "computer-use-native",
@@ -203,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "computer-use-native"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "computer-use-protocol",
  "getrandom",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "computer-use-protocol"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libc",
  "prost",

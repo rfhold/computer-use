@@ -20,5 +20,6 @@ let package = Package(
                 .product(name: "SwiftProtobuf", package: "swift-protobuf"),
             ]
         ),
+        .testTarget(name: "ComputerUseMacOSTests", dependencies: ["ComputerUseMacOS"]),
     ]
 )

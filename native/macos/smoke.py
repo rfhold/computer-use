@@ -74,8 +74,14 @@ def check_mcp(mcp, env, args):
         discovery = request(client, 1, "server/discover")
         assert VERSION in discovery["supportedVersions"], discovery
         result = request(client, 2, "tools/call", name="backend_status")
-        assert not result.get("isError") and result["structuredContent"] == {"platform": "macos"}, result
-        print('backend_status: {"platform":"macos"}')
+        assert not result.get("isError"), result
+        status = result["structuredContent"]
+        assert status["platform"] == "macos", status
+        print("backend_status:", json.dumps(status, sort_keys=True))
+        if args.expect_interaction:
+            check_interaction(client, status)
+        if args.expect_legacy_status:
+            assert status == {"platform": "macos"}, status
         if args.screenshots:
             check_screenshot(client, 3, "screenshot_window")
             check_screenshot(client, 4, "screenshot_screen")
@@ -86,19 +92,60 @@ def check_mcp(mcp, env, args):
                 print(f"{name}: permission error verified")
 
 
+def check_interaction(client, status):
+    capabilities = status["interaction"]
+    unsupported = (
+        "capture_focused_window", "pointer_focused_window", "wait_focused_window", "clipboard_paste",
+    )
+    assert all(capabilities[name] == "unsupported" for name in unsupported), capabilities
+    screen = capabilities["capture_focused_screen"]
+    keys = capabilities["press_keys"]
+    assert screen in ("supported", "requires_permission"), capabilities
+    assert keys in ("supported", "requires_permission"), capabilities
+    assert capabilities["wait_focused_screen"] == screen, capabilities
+    assert capabilities["key_hold"] == capabilities["type_text"] == keys, capabilities
+    pointer = "supported" if screen == keys == "supported" else "requires_permission"
+    assert capabilities["pointer_hold"] == capabilities["pointer_focused_screen"] == pointer, capabilities
+
+    tools = request(client, 10, "tools/list")["tools"]
+    required = {
+        "capture", "wait_for_change", "move_pointer", "click", "drag", "scroll", "press_keys",
+        "type_text", "key_down", "pointer_down", "release_hold", "release_all",
+        "screenshot_screen", "screenshot_window",
+    }
+    assert required <= {tool["name"] for tool in tools}, tools
+    rejected = request(client, 11, "tools/call", name="capture", arguments={"target": "focused_window"})
+    assert rejected.get("isError"), rejected
+    rejected = request(client, 12, "tools/call", name="move_pointer", arguments={
+        "capture_id": "this-capture-id-does-not-exist", "x": 0, "y": 0,
+    })
+    assert rejected.get("isError"), rejected
+    empty_release = request(client, 13, "tools/call", name="release_all")
+    assert not empty_release.get("isError") and empty_release["structuredContent"]["outcome"] == "dispatched"
+    print("Interaction tools, capability states, safe rejections, and empty release verified")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, help="check an already open app bundle")
+    parser.add_argument("--backend", type=Path, help="override the standalone backend executable")
+    parser.add_argument("--helper", type=Path, help="override the MCP helper executable")
+    parser.add_argument("--signal", choices=("INT", "TERM"), default="TERM", help="stop the standalone backend with this signal")
+    contract = parser.add_mutually_exclusive_group()
+    contract.add_argument("--expect-interaction", action="store_true", help="verify the new capability and tools contract")
+    contract.add_argument("--expect-legacy-status", action="store_true", help="verify legacy status without capabilities")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--screenshots", action="store_true", help="capture and replace the clipboard")
     mode.add_argument("--expect-denied", action="store_true", help="check both tools without screen capture permission")
     args = parser.parse_args()
     if args.app:
-        check_mcp(args.app.resolve() / "Contents/Helpers/computer-use-mcp", os.environ, args)
+        if args.backend:
+            parser.error("--backend and --app cannot be used together")
+        check_mcp(args.helper or args.app.resolve() / "Contents/Helpers/computer-use-mcp", os.environ, args)
         return
 
-    backend = ROOT / "native/macos/.build/debug/ComputerUseMacOS"
-    mcp = ROOT / "target/debug/computer-use-mcp"
+    backend = args.backend or ROOT / "native/macos/.build/debug/ComputerUseMacOS"
+    mcp = args.helper or ROOT / "target/debug/computer-use-mcp"
     with tempfile.TemporaryDirectory(prefix="cu.") as directory:
         env = os.environ | {"XDG_RUNTIME_DIR": directory}
         socket = Path(directory) / "computer-use.sock"
@@ -126,9 +173,9 @@ def main():
             assert socket.lstat().st_ino == inode
             check_mcp(mcp, env, args)
         finally:
-            stop(server, signal.SIGTERM)
+            stop(server, getattr(signal, f"SIG{args.signal}"))
             assert server.returncode == 0 and not socket.exists(), "socket cleanup failed"
-        print("Private runtime directory, socket collisions, and SIGTERM cleanup verified")
+        print(f"Private runtime directory, socket collisions, and SIG{args.signal} cleanup verified")
 
 
 if __name__ == "__main__":

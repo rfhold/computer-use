@@ -6,47 +6,15 @@ import UniformTypeIdentifiers
 
 @MainActor
 enum Screenshot {
-    private static let maxPNGBytes = 11 * 1024 * 1024
+    private nonisolated static let maxPNGBytes = 11 * 1024 * 1024
     private static var requestedPermission = false
 
     static func capture(_ target: ComputerUse_V1_ScreenshotTarget) async throws -> Data {
-        guard target == .focusedWindow || target == .focusedScreen else {
-            throw RPCError(code: .invalidArgument, message: "Select a focused window or display")
-        }
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(8)
         try checkPermission()
-
-        let front = frontWindow()
-        let png: Data
-        do {
-            let content = try await SCShareableContent.excludingDesktopWindows(
-                true, onScreenWindowsOnly: true
-            )
-            let filter = try makeFilter(target, content: content, front: front)
-            let configuration = SCStreamConfiguration()
-            let scale = CGFloat(filter.pointPixelScale)
-            let width = (filter.contentRect.width * scale).rounded()
-            let height = (filter.contentRect.height * scale).rounded()
-            guard let pixelWidth = Int(exactly: width), let pixelHeight = Int(exactly: height),
-                  pixelWidth > 0, pixelHeight > 0
-            else {
-                throw RPCError(code: .failedPrecondition, message: "The capture target has no image area")
-            }
-            configuration.width = pixelWidth
-            configuration.height = pixelHeight
-            configuration.showsCursor = false
-            configuration.ignoreShadowsSingleWindow = true
-            let image = try await SCScreenshotManager.captureImage(
-                contentFilter: filter, configuration: configuration
-            )
-            png = try encodePNG(image)
-        } catch let error as RPCError {
-            throw error
-        } catch {
-            throw RPCError(code: .internalError, message: "Screen capture failed: \(error.localizedDescription)")
-        }
-
+        let image = try await captureImage(target)
+        let png = try encodePNG(image)
         try Task.checkCancellation()
         guard clock.now < deadline else {
             throw RPCError(code: .deadlineExceeded, message: "Screen capture timed out")
@@ -61,6 +29,42 @@ enum Screenshot {
             throw RPCError(code: .internalError, message: "Could not copy the screenshot to the clipboard")
         }
         return png
+    }
+
+    static func captureImage(
+        _ target: ComputerUse_V1_ScreenshotTarget, displayID: CGDirectDisplayID? = nil
+    ) async throws -> CGImage {
+        guard target == .focusedWindow || target == .focusedScreen else {
+            throw RPCError(code: .invalidArgument, message: "Select a focused window or display")
+        }
+        let front = frontWindow()
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(
+                true, onScreenWindowsOnly: true
+            )
+            let filter = try makeFilter(target, content: content, front: front, displayID: displayID)
+            let configuration = SCStreamConfiguration()
+            let scale = CGFloat(filter.pointPixelScale)
+            let width = (filter.contentRect.width * scale).rounded()
+            let height = (filter.contentRect.height * scale).rounded()
+            guard let pixelWidth = Int(exactly: width), let pixelHeight = Int(exactly: height),
+                  pixelWidth > 0, pixelHeight > 0
+            else {
+                throw RPCError(code: .failedPrecondition, message: "The capture target has no image area")
+            }
+            configuration.width = pixelWidth
+            configuration.height = pixelHeight
+            configuration.showsCursor = false
+            configuration.ignoreShadowsSingleWindow = true
+            return try await SCScreenshotManager.captureImage(
+                contentFilter: filter, configuration: configuration
+            )
+        } catch let error as RPCError {
+            throw error
+        } catch {
+            throw RPCError(code: .internalError, message: "Screen capture failed: \(error.localizedDescription)")
+        }
+
     }
 
     private static func checkPermission() throws {
@@ -97,7 +101,8 @@ enum Screenshot {
     private static func makeFilter(
         _ target: ComputerUse_V1_ScreenshotTarget,
         content: SCShareableContent,
-        front: (id: CGWindowID, bounds: CGRect)?
+        front: (id: CGWindowID, bounds: CGRect)?,
+        displayID: CGDirectDisplayID?
     ) throws -> SCContentFilter {
         if target == .focusedWindow {
             guard let window = content.windows.first(where: { $0.windowID == front?.id }) else {
@@ -106,11 +111,23 @@ enum Screenshot {
             return SCContentFilter(desktopIndependentWindow: window)
         }
 
-        var selected = content.displays.first { $0.displayID == CGMainDisplayID() }
-        if let window = front {
+        let selection = displayID ?? focusedDisplay(in: content.displays.map(\.displayID), front: front?.bounds)
+        guard let display = content.displays.first(where: { $0.displayID == selection }) else {
+            throw RPCError(code: .failedPrecondition, message: "The captured display is unavailable")
+        }
+        return SCContentFilter(display: display, excludingWindows: [])
+    }
+
+    static func focusedDisplay(in displays: [CGDirectDisplayID]) -> CGDirectDisplayID? {
+        focusedDisplay(in: displays, front: frontWindow()?.bounds)
+    }
+
+    private static func focusedDisplay(in displays: [CGDirectDisplayID], front: CGRect?) -> CGDirectDisplayID? {
+        var selected = displays.first { $0 == CGMainDisplayID() }
+        if let front {
             var maxArea: CGFloat = 0
-            for display in content.displays {
-                let overlap = CGDisplayBounds(display.displayID).intersection(window.bounds)
+            for display in displays {
+                let overlap = CGDisplayBounds(display).intersection(front)
                 guard !overlap.isEmpty else { continue }
                 let area = overlap.width * overlap.height
                 if area > maxArea {
@@ -119,13 +136,10 @@ enum Screenshot {
                 }
             }
         }
-        guard let display = selected else {
-            throw RPCError(code: .failedPrecondition, message: "No focused display is available")
-        }
-        return SCContentFilter(display: display, excludingWindows: [])
+        return selected
     }
 
-    private static func encodePNG(_ image: CGImage) throws -> Data {
+    nonisolated static func encodePNG(_ image: CGImage) throws -> Data {
         let data = NSMutableData()
         guard let encoder = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
         else {

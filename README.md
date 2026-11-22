@@ -218,6 +218,13 @@ reports `type_text: unsupported` and `clipboard_paste: supported`, call
 text and sends a paste chord to the focused app. It does not restore the
 previous clipboard.
 
+On macOS, the new tools support focused displays. The app needs Screen &
+System Audio Recording for capture and visual waits, and Accessibility for
+input. Display-relative pointer actions need both permissions. `type_text`
+uses native Unicode events and never changes the clipboard. See the
+[macOS guide](native/macos/README.md#desktop-interaction) for permissions and
+limitations.
+
 ## Repository layout
 
 | Path | Role |

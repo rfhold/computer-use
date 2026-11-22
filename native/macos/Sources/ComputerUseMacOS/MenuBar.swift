@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import ServiceManagement
 
 @MainActor
@@ -6,6 +7,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let login = SMAppService.mainApp
     private let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
     private let settingsItem = NSMenuItem(title: "Open Login Items Settings…", action: #selector(openLoginSettings), keyEquivalent: "")
+    private let inputItem = NSMenuItem(title: "Enable Desktop Input…", action: #selector(enableDesktopInput), keyEquivalent: "")
     private var statusItem: NSStatusItem?
     private var shutdown: (() -> Void)?
     private var terminationPending = false
@@ -23,6 +25,8 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(loginItem)
         settingsItem.target = self
         menu.addItem(settingsItem)
+        inputItem.target = self
+        menu.addItem(inputItem)
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit Computer Use", action: #selector(quitApp), keyEquivalent: "q")
         quit.target = self
@@ -46,6 +50,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         let status = login.status
         settingsItem.isHidden = status != .requiresApproval
+        inputItem.isHidden = CGPreflightPostEventAccess()
         switch status {
         case .enabled: loginItem.state = .on
         case .requiresApproval: loginItem.state = .mixed
@@ -73,6 +78,10 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openLoginSettings() {
         SMAppService.openSystemSettingsLoginItems()
+    }
+
+    @objc private func enableDesktopInput() {
+        _ = CGRequestPostEventAccess()
     }
 
     @objc private func quitApp() {

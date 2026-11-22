@@ -49,12 +49,19 @@ struct BackendMain {
             listeningSocketDescriptor: Int(socket.descriptor),
             transportSecurity: .plaintext
         )
-        let server = GRPCServer(transport: transport, services: [BackendService()])
+        let tracksDisplays = DisplayLayout.startTracking()
+        defer { if tracksDisplays { DisplayLayout.stopTracking() } }
+        let desktop = DesktopInteraction(input: InteractionInput(), tracksDisplays: tracksDisplays)
+        defer { desktop.shutdown() }
+        let server = GRPCServer(transport: transport, services: [BackendService(), InteractionService(desktop: desktop)])
         let serving = Task { try await server.serve() }
         let shutdown: @Sendable () -> Void = {
-            server.beginGracefulShutdown()
-            DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(2)) {
-                serving.cancel()
+            Task { @MainActor in
+                desktop.shutdown()
+                server.beginGracefulShutdown()
+                DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(2)) {
+                    serving.cancel()
+                }
             }
         }
         let signals = [SIGINT, SIGTERM].map { signalNumber in
