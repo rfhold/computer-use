@@ -8,30 +8,39 @@ use std::{
     time::Duration,
 };
 
-#[cfg(target_os = "linux")]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 #[cfg(target_os = "linux")]
 use computer_use_native::NativeBackend;
 #[cfg(target_os = "linux")]
 use computer_use_protocol::{
     MAX_SCREENSHOT_BYTES, MAX_SCREENSHOT_MESSAGE_BYTES, local_socket_path,
-    v1::backend_server::BackendServer,
 };
-use computer_use_protocol::{RUNTIME_DIR_ENV, SOCKET_FILENAME};
+use computer_use_protocol::{
+    RUNTIME_DIR_ENV, SOCKET_FILENAME,
+    v1::{
+        ActionOutcome, CapabilityState, CaptureRef, CaptureRequest, CaptureResponse,
+        GetCapabilitiesRequest, GetCapabilitiesResponse, Modifier, PerformActionRequest,
+        PerformActionResponse, PointerButton, ScreenshotRequest, ScreenshotResponse,
+        ScreenshotTarget, StatusRequest, StatusResponse, WaitForChangeRequest,
+        WaitForChangeResponse, WaitOutcome,
+        backend_server::{Backend, BackendServer},
+        interaction_service_server::InteractionService,
+        interaction_service_server::InteractionServiceServer,
+        perform_action_request::Action,
+    },
+};
 use serde_json::{Value, json};
 use tempfile::{Builder, TempDir};
-#[cfg(target_os = "linux")]
 use tokio::task::JoinSet;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixListener,
     process::{Child, ChildStdin, ChildStdout, Command},
+    sync::{mpsc, oneshot},
     time::timeout,
 };
-#[cfg(target_os = "linux")]
 use tokio_stream::wrappers::UnixListenerStream;
-#[cfg(target_os = "linux")]
-use tonic::transport::Server;
+use tonic::{Request, Response, Status, transport::Server};
 
 const VERSION: &str = "2026-07-28";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -65,23 +74,31 @@ impl StdioClient {
         }
     }
 
-    async fn request(&mut self, id: u32, method: &str, mut params: Value) -> Value {
+    fn request_message(id: u32, method: &str, mut params: Value) -> Value {
         params["_meta"] = json!({
             "io.modelcontextprotocol/protocolVersion": VERSION,
             "io.modelcontextprotocol/clientInfo": { "name": "stdio-test", "version": "1" },
             "io.modelcontextprotocol/clientCapabilities": {}
         });
-        let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+    }
+
+    async fn request(&mut self, id: u32, method: &str, params: Value) -> Value {
+        let request = Self::request_message(id, method, params);
         timeout(TEST_TIMEOUT, self.exchange(&request))
             .await
             .unwrap_or_else(|_| panic!("{method} timed out"))
     }
 
-    async fn exchange(&mut self, request: &Value) -> Value {
+    async fn send(&mut self, message: &Value) {
         self.input
-            .write_all(format!("{request}\n").as_bytes())
+            .write_all(format!("{message}\n").as_bytes())
             .await
-            .expect("write MCP request");
+            .expect("write MCP message");
+    }
+
+    async fn exchange(&mut self, request: &Value) -> Value {
+        self.send(request).await;
         let mut line = String::new();
         self.output
             .read_line(&mut line)
@@ -144,7 +161,7 @@ async fn status_through_stdio_and_grpc() {
 
     let listing = client.request(2, "tools/list", json!({})).await;
     let tools = listing["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 3, "{listing}");
+    assert_eq!(tools.len(), 15, "{listing}");
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap();
     assert_eq!(tool("backend_status")["annotations"]["readOnlyHint"], true);
     for name in ["screenshot_screen", "screenshot_window"] {
@@ -164,11 +181,525 @@ async fn status_through_stdio_and_grpc() {
         .await;
     assert_eq!(call["isError"], false, "{call}");
     assert_eq!(call["structuredContent"], json!({ "platform": "linux" }));
+    for (id, name, arguments) in [
+        (4, "capture", json!({"target": "focused_screen"})),
+        (5, "click", json!({"capture_id": "old", "x": 1, "y": 2})),
+        (
+            6,
+            "wait_for_change",
+            json!({
+                "baseline_capture_id": "old",
+                "region": {"x": 1, "y": 2, "width": 3, "height": 4},
+                "min_changed_pct": 5,
+            }),
+        ),
+    ] {
+        let call = call_tool(&mut client, id, name, arguments).await;
+        assert_eq!(call["isError"], true, "{call}");
+        assert!(
+            call["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("does not support this interaction"),
+            "{call}"
+        );
+    }
     client.close().await;
     server.shutdown().await;
 }
 
-#[cfg(target_os = "linux")]
+async fn call_tool(client: &mut StdioClient, id: u32, name: &str, arguments: Value) -> Value {
+    client
+        .request(
+            id,
+            "tools/call",
+            json!({ "name": name, "arguments": arguments }),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn interaction_schemas_and_local_validation() {
+    let dir = runtime_dir();
+    let mut client = StdioClient::spawn(dir.path());
+    let listing = client.request(1, "tools/list", json!({})).await;
+    let tools = listing["tools"].as_array().unwrap();
+    let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap();
+    for (name, fields) in [
+        ("capture", &["target"][..]),
+        ("move_pointer", &["capture_id", "x", "y"]),
+        ("click", &["capture_id", "x", "y"]),
+        ("drag", &["capture_id", "start", "end"]),
+        ("scroll", &["capture_id", "point"]),
+        ("type_text", &["text"]),
+        ("press_keys", &["keys"]),
+        ("key_down", &["key"]),
+        ("pointer_down", &["capture_id", "x", "y"]),
+        ("release_hold", &["hold_id"]),
+        (
+            "wait_for_change",
+            &["baseline_capture_id", "region", "min_changed_pct"],
+        ),
+    ] {
+        let tool = tool(name);
+        let required = tool["inputSchema"]["required"].as_array().unwrap();
+        assert_eq!(required.len(), fields.len(), "{tool}");
+        for field in fields {
+            assert!(required.contains(&json!(field)), "{tool}");
+        }
+        assert_eq!(
+            tool["annotations"]["readOnlyHint"],
+            matches!(name, "capture" | "wait_for_change"),
+            "{tool}",
+        );
+    }
+    assert_eq!(tool("release_all")["inputSchema"]["properties"], json!({}));
+    let props = |name| &tool(name)["inputSchema"]["properties"];
+    assert_eq!(props("click")["button"]["default"], "left");
+    assert_eq!(props("click")["count"]["default"], 1);
+    assert_eq!(props("type_text")["allow_clipboard"]["default"], false);
+    for name in ["key_down", "pointer_down", "wait_for_change"] {
+        let timeout = &props(name)["timeout_ms"];
+        assert_eq!(timeout["default"], 5000);
+        assert_eq!(timeout["minimum"], 1);
+        assert_eq!(timeout["maximum"], 60000);
+    }
+    assert_eq!(
+        props("wait_for_change")["min_changed_pct"]["exclusiveMinimum"],
+        0
+    );
+    assert_eq!(props("wait_for_change")["min_changed_pct"]["maximum"], 100);
+
+    for (i, (name, args, expected)) in [
+        (
+            "click",
+            json!({"capture_id": "c", "x": 1, "y": 2, "count": 0}),
+            "count must",
+        ),
+        (
+            "pointer_down",
+            json!({"capture_id": "c", "x": 1, "y": 2, "modifiers": ["shift", "shift"]}),
+            "modifiers must",
+        ),
+        (
+            "key_down",
+            json!({"key": "Shift", "timeout_ms": 60001}),
+            "timeout_ms must",
+        ),
+        (
+            "scroll",
+            json!({"capture_id": "c", "point": {"x": 1, "y": 2}}),
+            "nonzero",
+        ),
+        (
+            "type_text",
+            json!({"text": "private payload", "allow_clipboard": "private payload"}),
+            "optional boolean",
+        ),
+        (
+            "wait_for_change",
+            json!({
+                "baseline_capture_id": "c",
+                "region": {"x": 1, "y": 2, "width": 0, "height": 1},
+                "min_changed_pct": 50,
+            }),
+            "positive size",
+        ),
+        (
+            "wait_for_change",
+            json!({
+                "baseline_capture_id": "c",
+                "region": {"x": 1, "y": 2, "width": 1, "height": 1},
+                "min_changed_pct": 0,
+            }),
+            "greater than 0",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = call_tool(&mut client, 2 + i as u32, name, args).await;
+        assert_eq!(call["isError"], true, "{call}");
+        let error = call["content"][0]["text"].as_str().unwrap();
+        assert!(error.contains(expected), "{call}");
+        assert!(!error.contains("private payload"), "{call}");
+    }
+    client.close().await;
+}
+
+struct InteractionFixture {
+    actions: mpsc::UnboundedSender<PerformActionRequest>,
+    pending_requests: Option<mpsc::UnboundedSender<oneshot::Receiver<()>>>,
+}
+
+struct StatusFixture;
+
+#[tonic::async_trait]
+impl Backend for StatusFixture {
+    async fn status(&self, _: Request<StatusRequest>) -> Result<Response<StatusResponse>, Status> {
+        Ok(Response::new(StatusResponse {
+            platform: "fixture".into(),
+        }))
+    }
+
+    async fn screenshot(
+        &self,
+        _: Request<ScreenshotRequest>,
+    ) -> Result<Response<ScreenshotResponse>, Status> {
+        Err(Status::unimplemented("legacy screenshot"))
+    }
+}
+
+#[tonic::async_trait]
+impl InteractionService for InteractionFixture {
+    async fn get_capabilities(
+        &self,
+        _: Request<GetCapabilitiesRequest>,
+    ) -> Result<Response<GetCapabilitiesResponse>, Status> {
+        Ok(Response::new(GetCapabilitiesResponse {
+            capture_focused_screen: CapabilityState::Supported as i32,
+            capture_focused_window: CapabilityState::Unsupported as i32,
+            press_keys: CapabilityState::RequiresPermission as i32,
+            type_text: CapabilityState::RequiresEnablement as i32,
+            ..Default::default()
+        }))
+    }
+
+    async fn capture(
+        &self,
+        request: Request<CaptureRequest>,
+    ) -> Result<Response<CaptureResponse>, Status> {
+        assert_eq!(
+            request.into_inner().target,
+            ScreenshotTarget::FocusedScreen as i32
+        );
+        Ok(Response::new(CaptureResponse {
+            capture: Some(CaptureRef {
+                capture_id: "c1".into(),
+                width: 1,
+                height: 1,
+            }),
+            png: STANDARD.decode(PNG_BASE64).unwrap(),
+        }))
+    }
+
+    async fn perform_action(
+        &self,
+        request: Request<PerformActionRequest>,
+    ) -> Result<Response<PerformActionResponse>, Status> {
+        let request = request.into_inner();
+        if let Some(pending_requests) = &self.pending_requests {
+            assert!(matches!(request.action, Some(Action::PressKeys(_))));
+            let (_drop_on_cancellation, dropped) = oneshot::channel();
+            pending_requests.send(dropped).unwrap();
+            return std::future::pending().await;
+        }
+        let reply = match &request.action {
+            Some(Action::KeyDown(_)) => PerformActionResponse {
+                outcome: ActionOutcome::Dispatched as i32,
+                hold_id: Some("h1".into()),
+            },
+            Some(Action::PointerDown(_)) => PerformActionResponse {
+                outcome: ActionOutcome::Partial as i32,
+                hold_id: Some("h2".into()),
+            },
+            Some(Action::TypeText(_)) => {
+                self.actions.send(request).unwrap();
+                return Err(Status::internal("private backend error"));
+            }
+            _ => PerformActionResponse {
+                outcome: ActionOutcome::Dispatched as i32,
+                hold_id: None,
+            },
+        };
+        self.actions.send(request).unwrap();
+        Ok(Response::new(reply))
+    }
+
+    async fn wait_for_change(
+        &self,
+        request: Request<WaitForChangeRequest>,
+    ) -> Result<Response<WaitForChangeResponse>, Status> {
+        assert!(request.metadata().get("grpc-timeout").is_some());
+        let request = request.into_inner();
+        assert_eq!(request.baseline_capture_id, "c1");
+        assert_eq!(request.timeout_ms, Some(20));
+        let region = request.region.unwrap();
+        assert_eq!(
+            (region.x, region.y, region.width, region.height),
+            (0, 0, 1, 1)
+        );
+        assert_eq!(request.min_changed_pct, 50.0);
+        // Outlast the requested wait without exceeding the transport allowance.
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        Ok(Response::new(WaitForChangeResponse {
+            outcome: WaitOutcome::TimedOut as i32,
+            changed_pct: Some(0.0),
+            elapsed_ms: 20,
+            capture: Some(CaptureRef {
+                capture_id: "c2".into(),
+                width: 1,
+                height: 1,
+            }),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn interaction_requests_and_receipts_through_stdio() {
+    let dir = runtime_dir();
+    let listener = UnixListener::bind(dir.path().join(SOCKET_FILENAME)).unwrap();
+    let (send, mut actions) = mpsc::unbounded_channel();
+    let mut server = JoinSet::new();
+    server.spawn(
+        Server::builder()
+            .add_service(BackendServer::new(StatusFixture))
+            .add_service(InteractionServiceServer::new(InteractionFixture {
+                actions: send,
+                pending_requests: None,
+            }))
+            .serve_with_incoming(UnixListenerStream::new(listener)),
+    );
+    let mut first = StdioClient::spawn(dir.path());
+    let mut second = StdioClient::spawn(dir.path());
+    let status = first
+        .request(1, "tools/call", json!({"name": "backend_status"}))
+        .await;
+    let caps = &status["structuredContent"]["interaction"];
+    assert_eq!(status["structuredContent"]["platform"], "fixture");
+    assert_eq!(caps["capture_focused_screen"], "supported");
+    assert_eq!(caps["capture_focused_window"], "unsupported");
+    assert_eq!(caps["press_keys"], "requires_permission");
+    assert_eq!(caps["type_text"], "requires_enablement");
+    assert_eq!(caps["clipboard_paste"], "unknown");
+
+    let capture = call_tool(
+        &mut first,
+        2,
+        "capture",
+        json!({"target": "focused_screen"}),
+    )
+    .await;
+    assert_eq!(capture["isError"], false);
+    assert_eq!(
+        capture["content"][0],
+        json!({
+            "type": "image", "mimeType": "image/png", "data": PNG_BASE64,
+        })
+    );
+    assert_eq!(
+        capture["structuredContent"],
+        json!({"capture_id": "c1", "width": 1, "height": 1})
+    );
+
+    let click = call_tool(
+        &mut first,
+        3,
+        "click",
+        json!({"capture_id": "c1", "x": 0, "y": 0}),
+    )
+    .await;
+    assert_eq!(click["structuredContent"], json!({"outcome": "dispatched"}));
+    let request = actions.try_recv().unwrap();
+    let first_token = request.owner_token;
+    assert_eq!(first_token.len(), 32);
+    let Some(Action::Click(click)) = request.action else {
+        panic!("expected click");
+    };
+    assert_eq!(click.capture_id, "c1");
+    assert_eq!(click.point.unwrap().x, 0);
+    assert_eq!(click.button, PointerButton::Left as i32);
+    assert_eq!(click.count, Some(1));
+    assert!(click.modifiers.is_empty());
+
+    let key = call_tool(&mut first, 4, "key_down", json!({"key": "Shift"})).await;
+    assert_eq!(
+        key["structuredContent"],
+        json!({"outcome": "dispatched", "hold_id": "h1"})
+    );
+    let request = actions.try_recv().unwrap();
+    assert_eq!(request.owner_token, first_token);
+    let Some(Action::KeyDown(key)) = request.action else {
+        panic!("expected key down");
+    };
+    assert_eq!(key.key, "Shift");
+    assert_eq!(key.timeout_ms, Some(5000));
+
+    let pointer = call_tool(
+        &mut first,
+        5,
+        "pointer_down",
+        json!({
+            "capture_id": "c1", "x": 0, "y": 0, "button": "right", "modifiers": ["control"],
+            "timeout_ms": 60000,
+        }),
+    )
+    .await;
+    assert_eq!(pointer["isError"], true);
+    assert_eq!(pointer["structuredContent"]["outcome"], "partial");
+    assert_eq!(pointer["structuredContent"]["hold_id"], "h2");
+    let request = actions.try_recv().unwrap();
+    assert_eq!(request.owner_token, first_token);
+    let Some(Action::PointerDown(pointer)) = request.action else {
+        panic!("expected pointer down");
+    };
+    assert_eq!(pointer.button, PointerButton::Right as i32);
+    assert_eq!(pointer.modifiers, [Modifier::Control as i32]);
+    assert_eq!(pointer.timeout_ms, Some(60000));
+
+    call_tool(&mut first, 6, "release_hold", json!({"hold_id": "h1"})).await;
+    let request = actions.try_recv().unwrap();
+    assert_eq!(request.owner_token, first_token);
+    assert!(matches!(request.action, Some(Action::ReleaseHold(hold)) if hold.hold_id == "h1"));
+
+    call_tool(&mut second, 1, "release_all", json!({})).await;
+    let request = actions.try_recv().unwrap();
+    assert_eq!(request.owner_token.len(), 32);
+    assert_ne!(request.owner_token, first_token);
+    assert!(matches!(request.action, Some(Action::ReleaseAll(_))));
+
+    let text = call_tool(&mut first, 7, "type_text", json!({"text": "你好\nworld"})).await;
+    assert_eq!(text["isError"], true);
+    assert_eq!(text["structuredContent"]["outcome"], "indeterminate");
+    assert!(!text.to_string().contains("private backend error"));
+    let request = actions.try_recv().unwrap();
+    assert_eq!(request.owner_token, first_token);
+    let Some(Action::TypeText(text)) = request.action else {
+        panic!("expected literal text");
+    };
+    assert_eq!(text.text, "你好\nworld");
+    assert!(!text.allow_clipboard);
+
+    let wait = call_tool(
+        &mut first,
+        8,
+        "wait_for_change",
+        json!({
+            "baseline_capture_id": "c1",
+            "region": {"x": 0, "y": 0, "width": 1, "height": 1},
+            "min_changed_pct": 50,
+            "timeout_ms": 20,
+        }),
+    )
+    .await;
+    assert_eq!(wait["isError"], false, "{wait}");
+    assert_eq!(
+        wait["structuredContent"],
+        json!({
+            "outcome": "timed_out", "changed_pct": 0.0, "elapsed_ms": 20,
+            "capture": {"capture_id": "c2", "width": 1, "height": 1},
+        })
+    );
+
+    let args = [
+        ("move_pointer", json!({"capture_id": "c2", "x": 3, "y": 4})),
+        (
+            "drag",
+            json!({
+                "capture_id": "c2", "start": {"x": 3, "y": 4}, "end": {"x": 7, "y": 8},
+                "waypoints": [{"x": 5, "y": 6}], "duration_ms": 100,
+            }),
+        ),
+        (
+            "scroll",
+            json!({"capture_id": "c2", "point": {"x": 7, "y": 8}, "delta_x": 2, "delta_y": -3}),
+        ),
+        (
+            "press_keys",
+            json!({"keys": ["Control", "ArrowLeft"], "duration_ms": 75}),
+        ),
+    ];
+    for (i, (name, arguments)) in args.into_iter().enumerate() {
+        let call = call_tool(&mut first, i as u32 + 9, name, arguments).await;
+        assert_eq!(call["structuredContent"], json!({"outcome": "dispatched"}));
+        let request = actions.try_recv().unwrap();
+        assert_eq!(request.owner_token, first_token);
+        match (name, request.action.unwrap()) {
+            ("move_pointer", Action::MovePointer(action)) => {
+                let point = action.point.unwrap();
+                assert_eq!(action.capture_id, "c2");
+                assert_eq!((point.x, point.y), (3, 4));
+            }
+            ("drag", Action::Drag(action)) => {
+                let (start, end) = (action.start.unwrap(), action.end.unwrap());
+                assert_eq!(action.capture_id, "c2");
+                assert_eq!((start.x, start.y, end.x, end.y), (3, 4, 7, 8));
+                assert_eq!(action.waypoints.len(), 1);
+                assert_eq!((action.waypoints[0].x, action.waypoints[0].y), (5, 6));
+                assert_eq!(action.duration_ms, Some(100));
+            }
+            ("scroll", Action::Scroll(action)) => {
+                let point = action.point.unwrap();
+                assert_eq!(action.capture_id, "c2");
+                assert_eq!(
+                    (point.x, point.y, action.delta_x, action.delta_y),
+                    (7, 8, 2, -3)
+                );
+            }
+            ("press_keys", Action::PressKeys(action)) => {
+                assert_eq!(action.keys, ["Control", "ArrowLeft"]);
+                assert_eq!(action.duration_ms, Some(75));
+            }
+            (name, action) => panic!("unexpected dispatch for {name}: {action:?}"),
+        }
+    }
+    assert!(actions.try_recv().is_err(), "a mutation was retried");
+    first.close().await;
+    second.close().await;
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn stdio_cancellation_drops_in_flight_action_rpc() {
+    let dir = runtime_dir();
+    let listener = UnixListener::bind(dir.path().join(SOCKET_FILENAME)).unwrap();
+    let (send, _) = mpsc::unbounded_channel();
+    let (pending, mut started) = mpsc::unbounded_channel();
+    let mut server = JoinSet::new();
+    server.spawn(
+        Server::builder()
+            .add_service(InteractionServiceServer::new(InteractionFixture {
+                actions: send,
+                pending_requests: Some(pending),
+            }))
+            .serve_with_incoming(UnixListenerStream::new(listener)),
+    );
+
+    let mut client = StdioClient::spawn(dir.path());
+    client
+        .send(&StdioClient::request_message(
+            1,
+            "tools/call",
+            json!({
+                "name": "press_keys",
+                "arguments": { "keys": ["Shift"], "duration_ms": 3500 },
+            }),
+        ))
+        .await;
+    let dropped = timeout(TEST_TIMEOUT, started.recv())
+        .await
+        .expect("action did not reach gRPC server")
+        .unwrap();
+    client
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": 1 },
+        }))
+        .await;
+    assert!(
+        timeout(Duration::from_secs(1), dropped)
+            .await
+            .expect("cancelled action RPC was not dropped promptly")
+            .is_err()
+    );
+    let listing = client.request(2, "tools/list", json!({})).await;
+    assert!(listing["tools"].is_array(), "{listing}");
+    assert!(started.try_recv().is_err(), "cancelled RPC was retried");
+    client.close().await;
+    server.shutdown().await;
+}
+
 const PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
 
 #[cfg(target_os = "linux")]

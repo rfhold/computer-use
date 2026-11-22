@@ -7,8 +7,8 @@ macOS (Swift).
 MCP client ── stdio ── MCP server ── gRPC over Unix socket ── native backend
 ```
 
-The native backend takes screenshots but does not control the desktop. The
-server does not expose a Streamable HTTP endpoint yet.
+The native backend takes screenshots and can send desktop input on supported
+sessions. The server does not expose a Streamable HTTP endpoint.
 
 The backend listens on a Unix socket, not a TCP port. The runtime directory
 limits access to the current user. The backend does not authenticate processes
@@ -34,8 +34,8 @@ cargo run -p computer-use-native
 Leave it running and configure your MCP client to launch
 `cargo run -p computer-use-mcp` from the repository root. If the client cannot
 set a working directory, use the absolute path to `target/debug/computer-use-mcp`
-instead. Call `backend_status` with no arguments. It returns
-`{"platform":"linux"}`.
+instead. Call `backend_status` with no arguments. It reports the platform and,
+when available, the session's interaction capabilities.
 
 Run both processes as the same user. They use `computer-use.sock` in the
 desktop session's `XDG_RUNTIME_DIR` or `/run/user/<uid>` if it is unset. You
@@ -180,6 +180,43 @@ On Linux, each capture has an eight-second backend deadline. The backend
 deletes its temporary screenshot file. It does not clear the
 clipboard after capture. Niri can replace the clipboard even if the tool
 reports an error, such as a timeout or a PNG that exceeds the limit.
+
+## Desktop interaction
+
+Call `backend_status` to check which interaction modes are available. The
+[interaction contract](proto/computer_use/v1/interaction.proto) is separate
+from the legacy screenshot service. Older backends still support the
+legacy tools.
+
+| Tools | Use |
+| --- | --- |
+| `capture` | Get a clipboard-free PNG and a capture ID. |
+| `move_pointer`, `click`, `drag`, `scroll` | Act at top-left-origin image pixels tied to that capture ID. |
+| `press_keys`, `type_text` | Send a named key chord or literal text. |
+| `key_down`, `pointer_down`, `release_hold`, `release_all` | Hold an input across calls and release holds owned by this MCP process. |
+| `wait_for_change` | Compare a rectangle to a baseline capture without blocking input or changing the clipboard. |
+
+Take a baseline with `capture`, act on it, then call `wait_for_change` with
+`baseline_capture_id`, `region`, `min_changed_pct`, and an optional `timeout_ms`.
+A visual wait compares each sample to the baseline, not the previous sample.
+Holds and waits default to 5 seconds and accept up to 60 seconds.
+
+The pointer and keyboard focus are shared with other callers and the desktop
+user. An action receipt reports dispatch, not application success. If dispatch
+was partial or uncertain, observe the target before deciding whether to retry.
+
+On Niri, interaction supports a single display, not window-relative input.
+Capture IDs can expire from the bounded cache. Once the backend detects a
+geometry change, it rejects older captures for that display. Niri cannot check
+geometry and dispatch input atomically, so unplugging a display can race with
+input already queued. Visual waits count pixels whose RGB values differ from
+the baseline.
+
+Niri supports common printable, named, and function keys. If `backend_status`
+reports `type_text: unsupported` and `clipboard_paste: supported`, call
+`type_text` with `allow_clipboard: true`. It replaces the clipboard with the
+text and sends a paste chord to the focused app. It does not restore the
+previous clipboard.
 
 ## Repository layout
 

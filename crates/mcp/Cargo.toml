@@ -12,14 +12,16 @@ tonic.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 base64 = "0.22"
+getrandom = "0.4"
 hyper-util = { version = "0.1", features = ["tokio"] }
+serde = { version = "1", features = ["derive"] }
 tokio = { workspace = true, features = ["net"] }
 tower = { version = "0.5", features = ["util"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "process"] }
+tokio = { workspace = true, features = ["io-util", "process", "sync"] }
+tokio-stream.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 computer-use-native = { path = "../../native/linux" }
-tokio-stream.workspace = true

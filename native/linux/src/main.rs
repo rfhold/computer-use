@@ -6,10 +6,11 @@ mod socket;
 mod tray;
 
 #[cfg(target_os = "linux")]
-use computer_use_native::NativeBackend;
+use computer_use_native::{NativeBackend, NativeInteraction};
 #[cfg(target_os = "linux")]
 use computer_use_protocol::{
-    MAX_SCREENSHOT_MESSAGE_BYTES, local_socket_path, v1::backend_server::BackendServer,
+    MAX_CAPTURE_MESSAGE_BYTES, MAX_SCREENSHOT_MESSAGE_BYTES, local_socket_path,
+    v1::{backend_server::BackendServer, interaction_service_server::InteractionServiceServer},
 };
 #[cfg(target_os = "linux")]
 use std::time::Duration;
@@ -32,22 +33,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (quit, mut quit_requested) = mpsc::channel(1);
     let _tray = tokio::spawn(tray::register(quit));
     let (shutdown, notified) = oneshot::channel();
+    let interaction = NativeInteraction::new().await;
     let server = Server::builder()
         .add_service(
             BackendServer::new(NativeBackend)
                 .max_encoding_message_size(MAX_SCREENSHOT_MESSAGE_BYTES),
+        )
+        .add_service(
+            InteractionServiceServer::new(interaction.clone())
+                .max_encoding_message_size(MAX_CAPTURE_MESSAGE_BYTES)
+                .max_decoding_message_size(MAX_CAPTURE_MESSAGE_BYTES),
         )
         .serve_with_incoming_shutdown(incoming, async move {
             let _ = notified.await;
         });
     tokio::pin!(server);
     tokio::select! {
-        result = &mut server => return Ok(result?),
+        result = &mut server => {
+            interaction.shutdown().await;
+            return Ok(result?);
+        }
         _ = sigint.recv() => {}
         _ = sigterm.recv() => {}
         Some(()) = quit_requested.recv() => {}
     }
     let _ = shutdown.send(());
+    interaction.shutdown().await;
     if let Ok(result) = timeout(Duration::from_secs(2), server).await {
         result?;
     }

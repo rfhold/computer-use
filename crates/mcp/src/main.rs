@@ -1,4 +1,6 @@
 #[cfg(unix)]
+mod input;
+#[cfg(unix)]
 mod server;
 
 #[cfg(unix)]
@@ -11,7 +13,7 @@ use server::ComputerUse;
 #[cfg(unix)]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let service = ComputerUse::new(local_socket_path()?)
+    let service = ComputerUse::new(local_socket_path()?)?
         .serve(stdio())
         .await?;
     service.waiting().await?;

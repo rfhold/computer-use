@@ -47,4 +47,424 @@ impl ScreenshotTarget {
         }
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetCapabilitiesRequest {
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetCapabilitiesResponse {
+    #[prost(enumeration="CapabilityState", tag="1")]
+    pub capture_focused_screen: i32,
+    #[prost(enumeration="CapabilityState", tag="2")]
+    pub capture_focused_window: i32,
+    /// Move, click, drag, and scroll at a point referenced to the capture target.
+    #[prost(enumeration="CapabilityState", tag="3")]
+    pub pointer_focused_screen: i32,
+    #[prost(enumeration="CapabilityState", tag="4")]
+    pub pointer_focused_window: i32,
+    #[prost(enumeration="CapabilityState", tag="5")]
+    pub press_keys: i32,
+    #[prost(enumeration="CapabilityState", tag="6")]
+    pub type_text: i32,
+    #[prost(enumeration="CapabilityState", tag="7")]
+    pub clipboard_paste: i32,
+    #[prost(enumeration="CapabilityState", tag="8")]
+    pub key_hold: i32,
+    #[prost(enumeration="CapabilityState", tag="9")]
+    pub pointer_hold: i32,
+    #[prost(enumeration="CapabilityState", tag="10")]
+    pub wait_focused_screen: i32,
+    #[prost(enumeration="CapabilityState", tag="11")]
+    pub wait_focused_window: i32,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CaptureRequest {
+    #[prost(enumeration="ScreenshotTarget", tag="1")]
+    pub target: i32,
+}
+/// A reusable reference to a captured target and its image geometry. IDs are
+/// backend-local and opaque (1 to 256 UTF-8 bytes). Reject stale or unmappable
+/// references rather than silently switching to a different target.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CaptureRef {
+    #[prost(string, tag="1")]
+    pub capture_id: ::prost::alloc::string::String,
+    #[prost(uint32, tag="2")]
+    pub width: u32,
+    #[prost(uint32, tag="3")]
+    pub height: u32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CaptureResponse {
+    #[prost(message, optional, tag="1")]
+    pub capture: ::core::option::Option<CaptureRef>,
+    /// Must not change the clipboard.
+    #[prost(bytes="vec", tag="2")]
+    pub png: ::prost::alloc::vec::Vec<u8>,
+}
+/// Unsigned pixels in the referenced capture, with the origin at the top left.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Point {
+    #[prost(uint32, tag="1")]
+    pub x: u32,
+    #[prost(uint32, tag="2")]
+    pub y: u32,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CaptureRect {
+    #[prost(uint32, tag="1")]
+    pub x: u32,
+    #[prost(uint32, tag="2")]
+    pub y: u32,
+    #[prost(uint32, tag="3")]
+    pub width: u32,
+    #[prost(uint32, tag="4")]
+    pub height: u32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct MovePointerAction {
+    #[prost(string, tag="1")]
+    pub capture_id: ::prost::alloc::string::String,
+    #[prost(message, optional, tag="2")]
+    pub point: ::core::option::Option<Point>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ClickAction {
+    #[prost(string, tag="1")]
+    pub capture_id: ::prost::alloc::string::String,
+    #[prost(message, optional, tag="2")]
+    pub point: ::core::option::Option<Point>,
+    /// Absent or unspecified means left.
+    #[prost(enumeration="PointerButton", tag="3")]
+    pub button: i32,
+    /// 1 to 10; absent means 1.
+    #[prost(uint32, optional, tag="4")]
+    pub count: ::core::option::Option<u32>,
+    /// Distinct modifiers active only for this click sequence.
+    #[prost(enumeration="Modifier", repeated, tag="5")]
+    pub modifiers: ::prost::alloc::vec::Vec<i32>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct DragAction {
+    #[prost(string, tag="1")]
+    pub capture_id: ::prost::alloc::string::String,
+    /// Drag with the left button.
+    #[prost(message, optional, tag="2")]
+    pub start: ::core::option::Option<Point>,
+    #[prost(message, optional, tag="3")]
+    pub end: ::core::option::Option<Point>,
+    /// Up to 64 intermediate points, in traversal order.
+    #[prost(message, repeated, tag="4")]
+    pub waypoints: ::prost::alloc::vec::Vec<Point>,
+    /// Absent means backend default. Explicit values range from 0 to 60000.
+    #[prost(uint32, optional, tag="5")]
+    pub duration_ms: ::core::option::Option<u32>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ScrollAction {
+    #[prost(string, tag="1")]
+    pub capture_id: ::prost::alloc::string::String,
+    #[prost(message, optional, tag="2")]
+    pub point: ::core::option::Option<Point>,
+    /// Signed wheel steps (not pixels); positive is right/down. At least one
+    /// axis must be nonzero.
+    #[prost(sint32, tag="3")]
+    pub delta_x: i32,
+    #[prost(sint32, tag="4")]
+    pub delta_y: i32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TypeTextAction {
+    /// Literal UTF-8 (1 to 65536 bytes), including newlines; no implicit submit.
+    #[prost(string, tag="1")]
+    pub text: ::prost::alloc::string::String,
+    /// Allows, but does not require, a clipboard paste. False prohibits it.
+    #[prost(bool, tag="2")]
+    pub allow_clipboard: bool,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PressKeysAction {
+    /// 1 to 16 distinct case-sensitive UI Events KeyboardEvent.key values
+    /// (e.g. "Control", "Enter", "ArrowLeft", "a"), pressed in order and
+    /// released in reverse. Each value is at most 64 UTF-8 bytes.
+    #[prost(string, repeated, tag="1")]
+    pub keys: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Absent means backend default. Explicit values range from 0 to 60000.
+    #[prost(uint32, optional, tag="2")]
+    pub duration_ms: ::core::option::Option<u32>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct KeyDownAction {
+    /// A single case-sensitive UI Events KeyboardEvent.key value (up to 64 bytes).
+    #[prost(string, tag="1")]
+    pub key: ::prost::alloc::string::String,
+    /// Automatic expiry; 1 to 60000, default 5000.
+    #[prost(uint32, optional, tag="2")]
+    pub timeout_ms: ::core::option::Option<u32>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PointerDownAction {
+    #[prost(string, tag="1")]
+    pub capture_id: ::prost::alloc::string::String,
+    #[prost(message, optional, tag="2")]
+    pub point: ::core::option::Option<Point>,
+    /// Absent or unspecified means left.
+    #[prost(enumeration="PointerButton", tag="3")]
+    pub button: i32,
+    /// Distinct modifiers active throughout this hold.
+    #[prost(enumeration="Modifier", repeated, tag="4")]
+    pub modifiers: ::prost::alloc::vec::Vec<i32>,
+    /// Automatic expiry; 1 to 60000, default 5000.
+    #[prost(uint32, optional, tag="5")]
+    pub timeout_ms: ::core::option::Option<u32>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ReleaseHoldAction {
+    /// Release only if the hold belongs to the request's owner token.
+    #[prost(string, tag="1")]
+    pub hold_id: ::prost::alloc::string::String,
+}
+/// Releases only holds belonging to the request's owner token.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ReleaseAllAction {
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PerformActionRequest {
+    /// Opaque 32-byte MCP instance token, scoped to hold ownership, not
+    /// authentication.
+    /// Holds expire independently and do not reserve the desktop.
+    #[prost(bytes="vec", tag="1")]
+    pub owner_token: ::prost::alloc::vec::Vec<u8>,
+    #[prost(oneof="perform_action_request::Action", tags="2, 3, 4, 5, 6, 7, 8, 9, 10, 11")]
+    pub action: ::core::option::Option<perform_action_request::Action>,
+}
+/// Nested message and enum types in `PerformActionRequest`.
+pub mod perform_action_request {
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
+    pub enum Action {
+        #[prost(message, tag="2")]
+        MovePointer(super::MovePointerAction),
+        #[prost(message, tag="3")]
+        Click(super::ClickAction),
+        #[prost(message, tag="4")]
+        Drag(super::DragAction),
+        #[prost(message, tag="5")]
+        Scroll(super::ScrollAction),
+        #[prost(message, tag="6")]
+        TypeText(super::TypeTextAction),
+        #[prost(message, tag="7")]
+        PressKeys(super::PressKeysAction),
+        #[prost(message, tag="8")]
+        KeyDown(super::KeyDownAction),
+        #[prost(message, tag="9")]
+        PointerDown(super::PointerDownAction),
+        #[prost(message, tag="10")]
+        ReleaseHold(super::ReleaseHoldAction),
+        #[prost(message, tag="11")]
+        ReleaseAll(super::ReleaseAllAction),
+    }
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PerformActionResponse {
+    #[prost(enumeration="ActionOutcome", tag="1")]
+    pub outcome: i32,
+    /// A dispatched hold must include its ID. Include an ID for a partial or
+    /// indeterminate hold if it may still be active and can be released. IDs are
+    /// opaque and 1 to 256 UTF-8 bytes.
+    #[prost(string, optional, tag="2")]
+    pub hold_id: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct WaitForChangeRequest {
+    #[prost(string, tag="1")]
+    pub baseline_capture_id: ::prost::alloc::string::String,
+    /// A positive-size rectangle wholly within the baseline image.
+    #[prost(message, optional, tag="2")]
+    pub region: ::core::option::Option<CaptureRect>,
+    /// Percentage of pixels whose values differ from the baseline, in (0, 100].
+    #[prost(double, tag="3")]
+    pub min_changed_pct: f64,
+    /// 1 to 60000, default 5000.
+    #[prost(uint32, optional, tag="4")]
+    pub timeout_ms: ::core::option::Option<u32>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct WaitForChangeResponse {
+    #[prost(enumeration="WaitOutcome", tag="1")]
+    pub outcome: i32,
+    /// Measured percentage in \[0, 100\], omitted if no comparison was possible.
+    #[prost(double, optional, tag="2")]
+    pub changed_pct: ::core::option::Option<f64>,
+    #[prost(uint64, tag="3")]
+    pub elapsed_ms: u64,
+    /// Optional new reusable reference for the measured image; no PNG.
+    #[prost(message, optional, tag="4")]
+    pub capture: ::core::option::Option<CaptureRef>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum CapabilityState {
+    Unspecified = 0,
+    Unsupported = 1,
+    Supported = 2,
+    RequiresPermission = 3,
+    RequiresEnablement = 4,
+}
+impl CapabilityState {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "CAPABILITY_STATE_UNSPECIFIED",
+            Self::Unsupported => "CAPABILITY_STATE_UNSUPPORTED",
+            Self::Supported => "CAPABILITY_STATE_SUPPORTED",
+            Self::RequiresPermission => "CAPABILITY_STATE_REQUIRES_PERMISSION",
+            Self::RequiresEnablement => "CAPABILITY_STATE_REQUIRES_ENABLEMENT",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "CAPABILITY_STATE_UNSPECIFIED" => Some(Self::Unspecified),
+            "CAPABILITY_STATE_UNSUPPORTED" => Some(Self::Unsupported),
+            "CAPABILITY_STATE_SUPPORTED" => Some(Self::Supported),
+            "CAPABILITY_STATE_REQUIRES_PERMISSION" => Some(Self::RequiresPermission),
+            "CAPABILITY_STATE_REQUIRES_ENABLEMENT" => Some(Self::RequiresEnablement),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum PointerButton {
+    Unspecified = 0,
+    Left = 1,
+    Middle = 2,
+    Right = 3,
+}
+impl PointerButton {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "POINTER_BUTTON_UNSPECIFIED",
+            Self::Left => "POINTER_BUTTON_LEFT",
+            Self::Middle => "POINTER_BUTTON_MIDDLE",
+            Self::Right => "POINTER_BUTTON_RIGHT",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "POINTER_BUTTON_UNSPECIFIED" => Some(Self::Unspecified),
+            "POINTER_BUTTON_LEFT" => Some(Self::Left),
+            "POINTER_BUTTON_MIDDLE" => Some(Self::Middle),
+            "POINTER_BUTTON_RIGHT" => Some(Self::Right),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum Modifier {
+    Unspecified = 0,
+    Shift = 1,
+    Control = 2,
+    Alt = 3,
+    Meta = 4,
+}
+impl Modifier {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "MODIFIER_UNSPECIFIED",
+            Self::Shift => "MODIFIER_SHIFT",
+            Self::Control => "MODIFIER_CONTROL",
+            Self::Alt => "MODIFIER_ALT",
+            Self::Meta => "MODIFIER_META",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "MODIFIER_UNSPECIFIED" => Some(Self::Unspecified),
+            "MODIFIER_SHIFT" => Some(Self::Shift),
+            "MODIFIER_CONTROL" => Some(Self::Control),
+            "MODIFIER_ALT" => Some(Self::Alt),
+            "MODIFIER_META" => Some(Self::Meta),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ActionOutcome {
+    Unspecified = 0,
+    /// Sent to the platform, not confirmation an application acted on the input.
+    Dispatched = 1,
+    Partial = 2,
+    Indeterminate = 3,
+}
+impl ActionOutcome {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ACTION_OUTCOME_UNSPECIFIED",
+            Self::Dispatched => "ACTION_OUTCOME_DISPATCHED",
+            Self::Partial => "ACTION_OUTCOME_PARTIAL",
+            Self::Indeterminate => "ACTION_OUTCOME_INDETERMINATE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ACTION_OUTCOME_UNSPECIFIED" => Some(Self::Unspecified),
+            "ACTION_OUTCOME_DISPATCHED" => Some(Self::Dispatched),
+            "ACTION_OUTCOME_PARTIAL" => Some(Self::Partial),
+            "ACTION_OUTCOME_INDETERMINATE" => Some(Self::Indeterminate),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum WaitOutcome {
+    Unspecified = 0,
+    Changed = 1,
+    TimedOut = 2,
+    TargetUnavailable = 3,
+}
+impl WaitOutcome {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "WAIT_OUTCOME_UNSPECIFIED",
+            Self::Changed => "WAIT_OUTCOME_CHANGED",
+            Self::TimedOut => "WAIT_OUTCOME_TIMED_OUT",
+            Self::TargetUnavailable => "WAIT_OUTCOME_TARGET_UNAVAILABLE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "WAIT_OUTCOME_UNSPECIFIED" => Some(Self::Unspecified),
+            "WAIT_OUTCOME_CHANGED" => Some(Self::Changed),
+            "WAIT_OUTCOME_TIMED_OUT" => Some(Self::TimedOut),
+            "WAIT_OUTCOME_TARGET_UNAVAILABLE" => Some(Self::TargetUnavailable),
+            _ => None,
+        }
+    }
+}
 // @@protoc_insertion_point(module)

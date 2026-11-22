@@ -1,6 +1,9 @@
 #![cfg(target_os = "linux")]
 
+mod interaction;
 mod screenshot;
+
+pub use interaction::NativeInteraction;
 
 use computer_use_protocol::v1::{
     ScreenshotRequest, ScreenshotResponse, ScreenshotTarget, StatusRequest, StatusResponse,

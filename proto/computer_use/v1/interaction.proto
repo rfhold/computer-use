@@ -1,0 +1,226 @@
+syntax = "proto3";
+
+package computer_use.v1;
+
+import "computer_use/v1/backend.proto";
+
+// Clipboard-free observation and local input, independent of legacy Backend.
+service InteractionService {
+  rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesResponse);
+  rpc Capture(CaptureRequest) returns (CaptureResponse);
+  // Use error statuses for rejections before dispatch; return a receipt for
+  // partial or indeterminate dispatch. Callers must not retry automatically.
+  rpc PerformAction(PerformActionRequest) returns (PerformActionResponse);
+  rpc WaitForChange(WaitForChangeRequest) returns (WaitForChangeResponse);
+}
+
+message GetCapabilitiesRequest {}
+
+enum CapabilityState {
+  CAPABILITY_STATE_UNSPECIFIED = 0;
+  CAPABILITY_STATE_UNSUPPORTED = 1;
+  CAPABILITY_STATE_SUPPORTED = 2;
+  CAPABILITY_STATE_REQUIRES_PERMISSION = 3;
+  CAPABILITY_STATE_REQUIRES_ENABLEMENT = 4;
+}
+
+message GetCapabilitiesResponse {
+  CapabilityState capture_focused_screen = 1;
+  CapabilityState capture_focused_window = 2;
+  // Move, click, drag, and scroll at a point referenced to the capture target.
+  CapabilityState pointer_focused_screen = 3;
+  CapabilityState pointer_focused_window = 4;
+  CapabilityState press_keys = 5;
+  CapabilityState type_text = 6;
+  CapabilityState clipboard_paste = 7;
+  CapabilityState key_hold = 8;
+  CapabilityState pointer_hold = 9;
+  CapabilityState wait_focused_screen = 10;
+  CapabilityState wait_focused_window = 11;
+}
+
+message CaptureRequest {
+  ScreenshotTarget target = 1;
+}
+
+// A reusable reference to a captured target and its image geometry. IDs are
+// backend-local and opaque (1 to 256 UTF-8 bytes). Reject stale or unmappable
+// references rather than silently switching to a different target.
+message CaptureRef {
+  string capture_id = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+}
+
+message CaptureResponse {
+  CaptureRef capture = 1;
+  // Must not change the clipboard.
+  bytes png = 2;
+}
+
+// Unsigned pixels in the referenced capture, with the origin at the top left.
+message Point {
+  uint32 x = 1;
+  uint32 y = 2;
+}
+
+message CaptureRect {
+  uint32 x = 1;
+  uint32 y = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+}
+
+enum PointerButton {
+  POINTER_BUTTON_UNSPECIFIED = 0;
+  POINTER_BUTTON_LEFT = 1;
+  POINTER_BUTTON_MIDDLE = 2;
+  POINTER_BUTTON_RIGHT = 3;
+}
+
+enum Modifier {
+  MODIFIER_UNSPECIFIED = 0;
+  MODIFIER_SHIFT = 1;
+  MODIFIER_CONTROL = 2;
+  MODIFIER_ALT = 3;
+  MODIFIER_META = 4;
+}
+
+message MovePointerAction {
+  string capture_id = 1;
+  Point point = 2;
+}
+
+message ClickAction {
+  string capture_id = 1;
+  Point point = 2;
+  // Absent or unspecified means left.
+  PointerButton button = 3;
+  // 1 to 10; absent means 1.
+  optional uint32 count = 4;
+  // Distinct modifiers active only for this click sequence.
+  repeated Modifier modifiers = 5;
+}
+
+message DragAction {
+  string capture_id = 1;
+  // Drag with the left button.
+  Point start = 2;
+  Point end = 3;
+  // Up to 64 intermediate points, in traversal order.
+  repeated Point waypoints = 4;
+  // Absent means backend default. Explicit values range from 0 to 60000.
+  optional uint32 duration_ms = 5;
+}
+
+message ScrollAction {
+  string capture_id = 1;
+  Point point = 2;
+  // Signed wheel steps (not pixels); positive is right/down. At least one
+  // axis must be nonzero.
+  sint32 delta_x = 3;
+  sint32 delta_y = 4;
+}
+
+message TypeTextAction {
+  // Literal UTF-8 (1 to 65536 bytes), including newlines; no implicit submit.
+  string text = 1;
+  // Allows, but does not require, a clipboard paste. False prohibits it.
+  bool allow_clipboard = 2;
+}
+
+message PressKeysAction {
+  // 1 to 16 distinct case-sensitive UI Events KeyboardEvent.key values
+  // (e.g. "Control", "Enter", "ArrowLeft", "a"), pressed in order and
+  // released in reverse. Each value is at most 64 UTF-8 bytes.
+  repeated string keys = 1;
+  // Absent means backend default. Explicit values range from 0 to 60000.
+  optional uint32 duration_ms = 2;
+}
+
+message KeyDownAction {
+  // A single case-sensitive UI Events KeyboardEvent.key value (up to 64 bytes).
+  string key = 1;
+  // Automatic expiry; 1 to 60000, default 5000.
+  optional uint32 timeout_ms = 2;
+}
+
+message PointerDownAction {
+  string capture_id = 1;
+  Point point = 2;
+  // Absent or unspecified means left.
+  PointerButton button = 3;
+  // Distinct modifiers active throughout this hold.
+  repeated Modifier modifiers = 4;
+  // Automatic expiry; 1 to 60000, default 5000.
+  optional uint32 timeout_ms = 5;
+}
+
+message ReleaseHoldAction {
+  // Release only if the hold belongs to the request's owner token.
+  string hold_id = 1;
+}
+
+// Releases only holds belonging to the request's owner token.
+message ReleaseAllAction {}
+
+message PerformActionRequest {
+  // Opaque 32-byte MCP instance token, scoped to hold ownership, not
+  // authentication.
+  // Holds expire independently and do not reserve the desktop.
+  bytes owner_token = 1;
+  oneof action {
+    MovePointerAction move_pointer = 2;
+    ClickAction click = 3;
+    DragAction drag = 4;
+    ScrollAction scroll = 5;
+    TypeTextAction type_text = 6;
+    PressKeysAction press_keys = 7;
+    KeyDownAction key_down = 8;
+    PointerDownAction pointer_down = 9;
+    ReleaseHoldAction release_hold = 10;
+    ReleaseAllAction release_all = 11;
+  }
+}
+
+enum ActionOutcome {
+  ACTION_OUTCOME_UNSPECIFIED = 0;
+  // Sent to the platform, not confirmation an application acted on the input.
+  ACTION_OUTCOME_DISPATCHED = 1;
+  ACTION_OUTCOME_PARTIAL = 2;
+  ACTION_OUTCOME_INDETERMINATE = 3;
+}
+
+message PerformActionResponse {
+  ActionOutcome outcome = 1;
+  // A dispatched hold must include its ID. Include an ID for a partial or
+  // indeterminate hold if it may still be active and can be released. IDs are
+  // opaque and 1 to 256 UTF-8 bytes.
+  optional string hold_id = 2;
+}
+
+message WaitForChangeRequest {
+  string baseline_capture_id = 1;
+  // A positive-size rectangle wholly within the baseline image.
+  CaptureRect region = 2;
+  // Percentage of pixels whose values differ from the baseline, in (0, 100].
+  double min_changed_pct = 3;
+  // 1 to 60000, default 5000.
+  optional uint32 timeout_ms = 4;
+}
+
+enum WaitOutcome {
+  WAIT_OUTCOME_UNSPECIFIED = 0;
+  WAIT_OUTCOME_CHANGED = 1;
+  WAIT_OUTCOME_TIMED_OUT = 2;
+  WAIT_OUTCOME_TARGET_UNAVAILABLE = 3;
+}
+
+message WaitForChangeResponse {
+  WaitOutcome outcome = 1;
+  // Measured percentage in [0, 100], omitted if no comparison was possible.
+  optional double changed_pct = 2;
+  uint64 elapsed_ms = 3;
+  // Optional new reusable reference for the measured image; no PNG.
+  CaptureRef capture = 4;
+}
