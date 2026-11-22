@@ -1,5 +1,7 @@
 mod capture;
+mod clipboard;
 mod command;
+mod desktop;
 mod input;
 mod keymap;
 mod wayland;
@@ -22,8 +24,10 @@ use self::{
     capture::{Cache, Region, sample},
     command::{Command, timeout},
     input::Input,
-    wayland::{PLATFORM_TIMEOUT, Session, disconnected},
+    wayland::Session,
 };
+
+pub use desktop::NativeDesktop;
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(8);
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
@@ -31,6 +35,7 @@ const MAX_OBSERVERS: usize = 4;
 
 #[derive(Clone)]
 pub struct NativeInteraction {
+    session: Result<Arc<Session>, Status>,
     desktop: Result<Arc<Desktop>, Status>,
 }
 
@@ -43,20 +48,19 @@ struct Desktop {
 
 impl NativeInteraction {
     pub async fn new() -> Self {
-        let deadline = Instant::now() + PLATFORM_TIMEOUT;
-        let desktop = timeout_at(deadline, Session::open())
-            .await
-            .unwrap_or_else(|_| Err(disconnected()))
-            .map(|session| {
-                let session = Arc::new(session);
-                Arc::new(Desktop {
-                    input: Arc::new(Input::new(session.clone())),
-                    session,
-                    cache: Cache::default(),
-                    observers: Arc::new(Semaphore::new(MAX_OBSERVERS)),
-                })
-            });
-        Self { desktop }
+        // The generic desktop must keep the same connection even if Niri IPC
+        // fails verification; an inherited WAYLAND_SOCKET is single-use.
+        let session = Session::open().await.map(Arc::new);
+        let desktop = session.clone().and_then(|session| {
+            session.niri_verified()?;
+            Ok(Arc::new(Desktop {
+                input: Arc::new(Input::new(session.clone())),
+                session,
+                cache: Cache::default(),
+                observers: Arc::new(Semaphore::new(MAX_OBSERVERS)),
+            }))
+        });
+        Self { session, desktop }
     }
 
     pub async fn shutdown(&self) {
@@ -86,23 +90,22 @@ impl InteractionService for NativeInteraction {
         &self,
         _: Request<GetCapabilitiesRequest>,
     ) -> Result<Response<GetCapabilitiesResponse>, Status> {
-        let (capture, pointer, keyboard, paste) = self
-            .desktop()
-            .ok()
-            .filter(|desktop| desktop.session.available())
-            .map(|desktop| {
-                let globals = desktop.session.globals.lock().unwrap();
-                let capture = globals.captures();
-                let seat = globals.seat.is_some();
-                let keyboard = seat && globals.keyboard.is_some();
-                (
-                    capture,
-                    capture && seat && globals.pointer.is_some(),
-                    keyboard,
-                    keyboard && globals.clipboard.is_some(),
-                )
-            })
-            .unwrap_or_default();
+        let (capture, pointer, keyboard, paste) = if let Ok(desktop) = self.desktop() {
+            let clipboard = desktop.input.clipboard.supported().await;
+            let globals = desktop.session.globals.lock().unwrap();
+            let live = desktop.session.available();
+            let capture = live && globals.captures();
+            let seat = globals.seat.is_some();
+            let keyboard = live && seat && globals.keyboard.is_some();
+            (
+                capture,
+                capture && seat && globals.pointer.is_some(),
+                keyboard,
+                keyboard && clipboard,
+            )
+        } else {
+            (false, false, false, false)
+        };
         let capability = |supported| if supported { CapabilityState::Supported } else { CapabilityState::Unsupported } as i32;
         Ok(Response::new(GetCapabilitiesResponse {
             capture_focused_screen: capability(capture),

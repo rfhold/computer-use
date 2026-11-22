@@ -73,7 +73,7 @@ struct OsOpenParams {
     url: Option<String>,
     /// Absolute file or folder path. Supply exactly one target.
     path: Option<String>,
-    /// Installed application's bundle ID. Supply exactly one target.
+    /// Installed application ID: macOS bundle ID or Linux desktop entry ID. Supply exactly one target.
     bundle_id: Option<String>,
 }
 
@@ -173,7 +173,7 @@ impl ComputerUse {
     }
 
     #[tool(
-        description = "Replace the clipboard with plain text (macOS).",
+        description = "Replace the clipboard with plain text.",
         annotations(read_only_hint = false, destructive_hint = true)
     )]
     async fn clipboard_copy(
@@ -193,7 +193,7 @@ impl ComputerUse {
     }
 
     #[tool(
-        description = "Read plain text from the clipboard (macOS). Returns null if there is no plain text.",
+        description = "Read plain text from the clipboard. Returns null if there is no plain text.",
         annotations(read_only_hint = true)
     )]
     async fn clipboard_read(&self) -> CallToolResult {
@@ -207,7 +207,7 @@ impl ComputerUse {
     }
 
     #[tool(
-        description = "Send Command+V to the focused app (macOS). Optional text replaces the clipboard first; omit it to preserve the clipboard.",
+        description = "Send the platform paste shortcut to the focused app. Optional text replaces the clipboard first; omit it to preserve the clipboard.",
         annotations(read_only_hint = false, destructive_hint = true)
     )]
     async fn clipboard_paste(
@@ -230,7 +230,7 @@ impl ComputerUse {
     }
 
     #[tool(
-        description = "Ask macOS to open one HTTP(S) URL, absolute file or folder path, or installed app bundle ID. Does not accept commands or launch arguments.",
+        description = "Ask the desktop to open one HTTP(S) URL, absolute file or folder path, or installed app ID. Does not accept commands or launch arguments.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -709,7 +709,8 @@ async fn desktop_call<T>(
 fn desktop_error(status: tonic::Status, mutates: bool) -> String {
     match status.code() {
         Code::Unimplemented => {
-            "This tool requires a macOS backend that supports desktop tools.".into()
+            "This desktop tool is unavailable in the current backend; check backend_status.desktop."
+                .into()
         }
         Code::InvalidArgument
         | Code::FailedPrecondition

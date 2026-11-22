@@ -101,7 +101,7 @@ Architecture: $deb_arch
 Section: utils
 Priority: optional
 Maintainer: Local build <local@localhost>
-Depends: ${dependencies#shlibs:Depends=}
+Depends: ${dependencies#shlibs:Depends=}, libglib2.0-bin, libgtk-3-bin
 Description: Linux desktop backend and stdio MCP server for Computer Use
  Provides desktop screenshots to MCP clients through a local Unix socket.
 EOF

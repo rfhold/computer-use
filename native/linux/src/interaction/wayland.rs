@@ -22,14 +22,13 @@ use wayland_client::{
     delegate_noop,
     protocol::{wl_buffer, wl_callback, wl_output, wl_registry, wl_seat, wl_shm, wl_shm_pool},
 };
+use wayland_protocols::ext::data_control::v1::client::ext_data_control_manager_v1;
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1, zwp_virtual_keyboard_v1,
 };
 use wayland_protocols_wlr::{
-    data_control::v1::client::{
-        zwlr_data_control_device_v1, zwlr_data_control_manager_v1, zwlr_data_control_offer_v1,
-    },
+    data_control::v1::client::zwlr_data_control_manager_v1,
     screencopy::v1::client::zwlr_screencopy_manager_v1,
     virtual_pointer::v1::client::{zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1},
 };
@@ -117,6 +116,7 @@ pub(super) struct Globals {
         zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
     )>,
     pub clipboard: Option<(u32, zwlr_data_control_manager_v1::ZwlrDataControlManagerV1)>,
+    pub ext_clipboard: Option<(u32, ext_data_control_manager_v1::ExtDataControlManagerV1)>,
 }
 
 impl Globals {
@@ -129,8 +129,7 @@ pub(super) struct Events(Arc<Mutex<Globals>>);
 
 pub(super) struct Session {
     conn: Connection,
-    path: PathBuf,
-    peer: UCred,
+    niri: Result<(PathBuf, UCred), Status>,
     pub queue: QueueHandle<Events>,
     pub globals: Arc<Mutex<Globals>>,
     pub wake: Arc<Notify>,
@@ -140,19 +139,30 @@ pub(super) struct Session {
 
 impl Session {
     pub async fn open() -> Result<Self, Status> {
+        if !["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .into_iter()
+            .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()))
+        {
+            return Err(Status::unimplemented(
+                "A Wayland session is required for Linux desktop tools",
+            ));
+        }
+        let conn = Connection::connect_to_env().map_err(|_| session_unavailable())?;
         let path = env::var_os("NIRI_SOCKET")
             .filter(|path| !path.is_empty())
-            .ok_or_else(|| Status::unimplemented("Linux interaction requires a Niri session"))?;
-        let path = PathBuf::from(path);
-        let conn = Connection::connect_to_env().map_err(|_| disconnected())?;
-        let peer = socket_peercred(&conn).map_err(|_| disconnected())?;
-        let ipc = UnixStream::connect(&path)
-            .await
-            .map_err(|_| disconnected())?;
-        if socket_peercred(&ipc).ok() != Some(peer) {
-            return Err(disconnected());
-        }
-        drop(ipc);
+            .map(PathBuf::from);
+        let niri = niri_identity(path, socket_peercred(&conn).ok()).await;
+        Self::connect(conn, niri).await
+    }
+
+    pub fn niri_verified(&self) -> Result<(), Status> {
+        self.niri.as_ref().map(|_| ()).map_err(Clone::clone)
+    }
+
+    async fn connect(
+        conn: Connection,
+        niri: Result<(PathBuf, UCred), Status>,
+    ) -> Result<Self, Status> {
         let fd = conn
             .as_fd()
             .try_clone_to_owned()
@@ -175,8 +185,7 @@ impl Session {
         ));
         let session = Self {
             conn,
-            path,
-            peer,
+            niri,
             queue,
             globals,
             wake,
@@ -220,7 +229,7 @@ impl Session {
             result = timeout_at(deadline, received) => match result {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(_)) => Err(disconnected()),
-                Err(_) => Err(Status::deadline_exceeded("Niri did not acknowledge Wayland requests in time")),
+                Err(_) => Err(Status::deadline_exceeded("The compositor did not acknowledge Wayland requests in time")),
             },
             _ = self.until_lost() => Err(disconnected()),
         }
@@ -239,10 +248,11 @@ impl Session {
     }
 
     pub async fn focused_output(&self) -> Result<Target, Status> {
-        let mut stream = UnixStream::connect(&self.path)
+        let (path, peer) = self.niri.as_ref().map_err(Clone::clone)?;
+        let mut stream = UnixStream::connect(path)
             .await
             .map_err(|_| disconnected())?;
-        if socket_peercred(&stream).ok() != Some(self.peer) {
+        if socket_peercred(&stream).ok().as_ref() != Some(peer) {
             return Err(disconnected());
         }
         stream
@@ -290,8 +300,79 @@ pub(super) fn target_lost() -> Status {
     Status::failed_precondition("Captured Niri output is no longer available at the same geometry")
 }
 
+async fn niri_identity(
+    path: Option<PathBuf>,
+    wayland_peer: Option<UCred>,
+) -> Result<(PathBuf, UCred), Status> {
+    let path =
+        path.ok_or_else(|| Status::unimplemented("Linux interaction requires a Niri session"))?;
+    let peer = wayland_peer.ok_or_else(disconnected)?;
+    let ipc = timeout_at(
+        Instant::now() + PLATFORM_TIMEOUT / 4,
+        UnixStream::connect(&path),
+    )
+    .await
+    .map_err(|_| disconnected())?
+    .map_err(|_| disconnected())?;
+    if socket_peercred(&ipc).ok() != Some(peer) {
+        return Err(disconnected());
+    }
+    Ok((path, peer))
+}
+
 pub(super) fn disconnected() -> Status {
-    Status::unavailable("Niri Wayland session is unavailable")
+    session_unavailable()
+}
+
+fn session_unavailable() -> Status {
+    Status::unavailable("Wayland session is unavailable")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::UnixListener;
+    use tonic::Code;
+
+    #[tokio::test]
+    async fn niri_identity_requires_a_live_ipc_peer_matching_wayland() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("niri.sock");
+        let (wayland, _peer) = UnixStream::pair().unwrap();
+        let actual = socket_peercred(&wayland).unwrap();
+        assert_eq!(
+            niri_identity(None, Some(actual)).await.unwrap_err().code(),
+            Code::Unimplemented
+        );
+        assert_eq!(
+            niri_identity(Some(path.clone()), Some(actual))
+                .await
+                .unwrap_err()
+                .code(),
+            Code::Unavailable
+        );
+        let _ipc = UnixListener::bind(&path).unwrap();
+        let mut wrong = actual;
+        wrong.pid = rustix::process::Pid::from_raw(if actual.pid.as_raw_nonzero().get() == 1 {
+            2
+        } else {
+            1
+        })
+        .unwrap();
+        assert_eq!(
+            niri_identity(Some(path.clone()), Some(wrong))
+                .await
+                .unwrap_err()
+                .code(),
+            Code::Unavailable
+        );
+        assert_eq!(
+            niri_identity(Some(path.clone()), Some(actual))
+                .await
+                .unwrap(),
+            (path, actual)
+        );
+    }
 }
 
 async fn drive(
@@ -393,6 +474,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Events {
                 "zwlr_data_control_manager_v1" if globals.clipboard.is_none() => {
                     globals.clipboard = Some((name, registry.bind(name, 1, queue, ())))
                 }
+                "ext_data_control_manager_v1" if globals.ext_clipboard.is_none() => {
+                    globals.ext_clipboard = Some((name, registry.bind(name, 1, queue, ())))
+                }
                 _ => {}
             },
             wl_registry::Event::GlobalRemove { name } => {
@@ -413,6 +497,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Events {
                 remove(&mut globals.pointer, name);
                 remove(&mut globals.keyboard, name);
                 remove(&mut globals.clipboard, name);
+                remove(&mut globals.ext_clipboard, name);
                 if globals.xdg.as_ref().is_some_and(|(id, _)| *id == name) {
                     globals.xdg = None;
                     for output in globals.outputs.values_mut() {
@@ -515,27 +600,4 @@ delegate_noop!(Events: ignore zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1);
 delegate_noop!(Events: ignore zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1);
 delegate_noop!(Events: ignore zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1);
 delegate_noop!(Events: ignore zwlr_data_control_manager_v1::ZwlrDataControlManagerV1);
-delegate_noop!(Events: ignore zwlr_data_control_offer_v1::ZwlrDataControlOfferV1);
-
-impl Dispatch<zwlr_data_control_device_v1::ZwlrDataControlDeviceV1, ()> for Events {
-    wayland_client::event_created_child!(Events, zwlr_data_control_device_v1::ZwlrDataControlDeviceV1, [
-        zwlr_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (zwlr_data_control_offer_v1::ZwlrDataControlOfferV1, ())
-    ]);
-
-    fn event(
-        _: &mut Self,
-        _: &zwlr_data_control_device_v1::ZwlrDataControlDeviceV1,
-        event: zwlr_data_control_device_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            zwlr_data_control_device_v1::Event::Selection { id: Some(offer) }
-            | zwlr_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {
-                offer.destroy()
-            }
-            _ => {}
-        }
-    }
-}
+delegate_noop!(Events: ignore ext_data_control_manager_v1::ExtDataControlManagerV1);

@@ -10,37 +10,29 @@ use std::{
 
 use computer_use_protocol::v1::{ActionOutcome, PerformActionResponse, Point};
 use tokio::{
-    io::AsyncWriteExt,
-    net::unix::pipe,
-    sync::{Notify, Semaphore},
+    sync::Notify,
     task::AbortHandle,
     time::{Instant, sleep, sleep_until, timeout},
 };
 use tonic::{Code, Status};
-use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, protocol::wl_pointer};
-use wayland_protocols_wlr::data_control::v1::client::{
-    zwlr_data_control_device_v1::ZwlrDataControlDeviceV1,
-    zwlr_data_control_manager_v1::ZwlrDataControlManagerV1,
-    zwlr_data_control_source_v1::{self, ZwlrDataControlSourceV1},
-};
+use wayland_client::{Proxy, protocol::wl_pointer};
 
 use super::{
     capture::new_id,
+    clipboard::Clipboard,
     command::{Command, Control, Owner},
     keymap::{self, Key},
-    wayland::{
-        Events, Keyboard, PLATFORM_TIMEOUT, Pointer, Session, Target, disconnected, target_lost,
-    },
+    wayland::{Keyboard, PLATFORM_TIMEOUT, Pointer, Session, Target, disconnected, target_lost},
 };
 
 const MAX_HOLDS: usize = 256;
 const LEFT: Control = Control::Button(272);
 const CLICK_INTERVAL: Duration = Duration::from_millis(65);
 const ANIMATION_STEP: Duration = Duration::from_millis(16);
-const MIME_TYPES: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
 
 pub(super) struct Input {
     session: Arc<Session>,
+    pub clipboard: Arc<Clipboard>,
     order: tokio::sync::Mutex<()>,
     state: Mutex<State>,
     start: Instant,
@@ -53,7 +45,6 @@ struct State {
     refs: Refs,
     keyboard: Option<(u32, u32, Keyboard)>,
     pointer: Option<(u32, u32, Pointer)>,
-    clipboard: Option<(u32, u32, ZwlrDataControlDeviceV1)>,
     holds: HashMap<String, Hold>,
 }
 
@@ -134,6 +125,7 @@ impl Progress {
 impl Input {
     pub fn new(session: Arc<Session>) -> Self {
         Self {
+            clipboard: Arc::new(Clipboard::new(session.clone())),
             session,
             order: tokio::sync::Mutex::new(()),
             state: Mutex::new(State::default()),
@@ -177,17 +169,48 @@ impl Input {
         owner: Owner,
         command: Command,
     ) -> Result<PerformActionResponse, Status> {
+        self.perform_inner(owner, command, None).await
+    }
+
+    pub async fn paste_desktop(
+        self: &Arc<Self>,
+        text: Option<String>,
+        deadline: Instant,
+    ) -> Result<PerformActionResponse, Status> {
+        self.perform_inner([0; 32], Command::Paste(text), Some(deadline))
+            .await
+    }
+
+    async fn perform_inner(
+        self: &Arc<Self>,
+        owner: Owner,
+        command: Command,
+        deadline: Option<Instant>,
+    ) -> Result<PerformActionResponse, Status> {
         self.live()?;
         let mut progress = Progress::default();
         let result = tokio::select! {
             result = self.run(owner, command, &mut progress) => result,
             _ = self.session.until_lost() => Err(disconnected()),
             _ = self.until_stopped() => Err(disconnected()),
+            _ = async {
+                if let Some(deadline) = deadline {
+                    sleep_until(deadline).await;
+                }
+            }, if deadline.is_some() => Err(Status::deadline_exceeded("Paste did not finish before the deadline")),
         };
         match result {
             Ok(id) => Ok(receipt(ActionOutcome::Dispatched, id)),
             Err(error) => progress.reject(error),
         }
+    }
+
+    pub async fn copy(&self, text: String) -> Result<(), Status> {
+        let _serial = timeout(PLATFORM_TIMEOUT, self.order.lock())
+            .await
+            .map_err(|_| Status::deadline_exceeded("Timed out waiting for prior desktop input"))?;
+        self.live()?;
+        self.clipboard.copy(text).await
     }
 
     async fn run(
@@ -315,21 +338,7 @@ impl Input {
                 self.keys(&keys, duration, progress).await?;
             }
             Command::Paste(text) => {
-                let keys = keymap::paste_keys();
-                {
-                    let state = self.state.lock().unwrap();
-                    if state.refs.modifiers() & !keys[0].modifier != 0
-                        || state.refs.is_down(Control::Key(keys[1]))
-                    {
-                        return Err(Status::failed_precondition(
-                            "Other held keys conflict with the paste shortcut",
-                        ));
-                    }
-                }
-                self.prepare(true, false)?;
-                self.select_text(text, progress).await?;
-                self.keys(&keys, Duration::from_millis(30), progress)
-                    .await?;
+                self.paste(text, progress).await?;
             }
             Command::Hold(position, controls, duration) => {
                 if self.state.lock().unwrap().holds.len() >= MAX_HOLDS {
@@ -549,37 +558,29 @@ impl Input {
         self.checkpoint(progress).await
     }
 
-    async fn select_text(&self, text: String, progress: &mut Progress) -> Result<(), Status> {
-        let (manager, device) = self.clipboard()?;
-        let source = manager.create_data_source(&self.session.queue, Arc::<str>::from(text));
-        for mime in MIME_TYPES {
-            source.offer(mime.into());
+    async fn paste(&self, text: Option<String>, progress: &mut Progress) -> Result<(), Status> {
+        let keys = keymap::paste_keys();
+        {
+            let state = self.state.lock().unwrap();
+            if state.refs.modifiers() & !keys[0].modifier != 0
+                || state.refs.is_down(Control::Key(keys[1]))
+            {
+                return Err(Status::failed_precondition(
+                    "Other held keys conflict with the paste shortcut",
+                ));
+            }
         }
-        device.set_selection(Some(&source));
-        self.session.wake.notify_one();
-        progress.sent = true;
-        self.checkpoint(progress).await
-    }
-
-    fn clipboard(&self) -> Result<(ZwlrDataControlManagerV1, ZwlrDataControlDeviceV1), Status> {
-        let mut state = self.state.lock().unwrap();
-        let globals = self.session.globals.lock().unwrap();
-        let (seat_id, seat) = globals.seat.as_ref().ok_or_else(input_unsupported)?;
-        let (id, manager) = globals.clipboard.as_ref().ok_or_else(|| {
-            Status::unimplemented("Niri clipboard paste requires wlr data control")
-        })?;
-        let existing = state
-            .clipboard
-            .as_ref()
-            .filter(|(sid, mid, device)| sid == seat_id && mid == id && device.is_alive());
-        if let Some((_, _, device)) = existing {
-            return Ok((manager.clone(), device.clone()));
+        self.prepare(true, false)?;
+        if let Some(text) = text {
+            let device = self.clipboard.prepare_write().await?;
+            // A round trip may have delivered registry updates or a keymap error.
+            self.prepare(true, false)?;
+            self.clipboard.set_text(device, text)?;
+            progress.sent = true;
+            self.checkpoint(progress).await?;
+            self.prepare(true, false)?;
         }
-        let device = manager.get_data_device(seat, &self.session.queue, ());
-        if let Some((_, _, old)) = state.clipboard.replace((*seat_id, *id, device.clone())) {
-            old.destroy();
-        }
-        Ok((manager.clone(), device))
+        self.keys(&keys, Duration::from_millis(30), progress).await
     }
 
     fn transition(&self, state: &State, control: Control, down: bool) {
@@ -795,37 +796,6 @@ impl Drop for Claims<'_> {
         let mut state = self.input.state.lock().unwrap();
         self.input
             .release(&mut state, std::mem::take(&mut self.controls));
-    }
-}
-
-impl Dispatch<ZwlrDataControlSourceV1, Arc<str>> for Events {
-    fn event(
-        _: &mut Self,
-        source: &ZwlrDataControlSourceV1,
-        event: zwlr_data_control_source_v1::Event,
-        text: &Arc<str>,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        static WRITERS: Semaphore = Semaphore::const_new(16);
-        match event {
-            zwlr_data_control_source_v1::Event::Cancelled => source.destroy(),
-            zwlr_data_control_source_v1::Event::Send { mime_type, fd }
-                if MIME_TYPES.contains(&mime_type.as_str()) =>
-            {
-                let Ok(permit) = WRITERS.try_acquire() else {
-                    return;
-                };
-                if let Ok(mut writer) = pipe::Sender::from_owned_fd(fd) {
-                    let text = text.clone();
-                    tokio::spawn(async move {
-                        let _permit = permit;
-                        let _ = timeout(PLATFORM_TIMEOUT, writer.write_all(text.as_bytes())).await;
-                    });
-                }
-            }
-            _ => {}
-        }
     }
 }
 

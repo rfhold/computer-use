@@ -205,10 +205,17 @@ The pointer and keyboard focus are shared with other callers and the desktop
 user. An action receipt reports dispatch, not application success. If dispatch
 was partial or uncertain, observe the target before deciding whether to retry.
 
-On macOS, `clipboard_copy` writes plain text, `clipboard_read` reads it, and
-`clipboard_paste` sends Command+V to the focused app. `os_open` opens HTTP(S)
-links, absolute file or folder paths, or installed apps by bundle ID.
-Check `backend_status.desktop` for availability. See the
+`clipboard_copy` writes plain text. `clipboard_read` returns plain text or
+`null`. `clipboard_paste` sends the platform paste shortcut to the focused app.
+Omit `text` to preserve the clipboard. A paste receipt confirms dispatch, not
+that the app accepted it.
+
+`os_open` opens credential-free HTTP(S) links, absolute file or folder paths,
+or installed apps. Use `bundle_id` for a macOS bundle ID or Linux desktop
+entry ID. Linux rejects executables and `.desktop` launchers in path mode.
+Check `backend_status.desktop` for availability. Linux clipboard copy and read
+require Wayland data control. Paste requires Niri's virtual keyboard and uses
+Ctrl+V. Linux `os_open` uses `gio` and `gtk-launch`. See the
 [macOS backend guide](native/macos/README.md#clipboard-and-open) for details.
 
 On Niri, interaction supports a single display, not window-relative input.

@@ -6,11 +6,14 @@ mod socket;
 mod tray;
 
 #[cfg(target_os = "linux")]
-use computer_use_native::{NativeBackend, NativeInteraction};
+use computer_use_native::{NativeBackend, NativeDesktop, NativeInteraction};
 #[cfg(target_os = "linux")]
 use computer_use_protocol::{
     MAX_CAPTURE_MESSAGE_BYTES, MAX_SCREENSHOT_MESSAGE_BYTES, local_socket_path,
-    v1::{backend_server::BackendServer, interaction_service_server::InteractionServiceServer},
+    v1::{
+        backend_server::BackendServer, desktop_service_server::DesktopServiceServer,
+        interaction_service_server::InteractionServiceServer,
+    },
 };
 #[cfg(target_os = "linux")]
 use std::time::Duration;
@@ -34,11 +37,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _tray = tokio::spawn(tray::register(quit));
     let (shutdown, notified) = oneshot::channel();
     let interaction = NativeInteraction::new().await;
+    let desktop = NativeDesktop::new(&interaction);
     let server = Server::builder()
         .add_service(
             BackendServer::new(NativeBackend)
                 .max_encoding_message_size(MAX_SCREENSHOT_MESSAGE_BYTES),
         )
+        .add_service(DesktopServiceServer::new(desktop))
         .add_service(
             InteractionServiceServer::new(interaction.clone())
                 .max_encoding_message_size(MAX_CAPTURE_MESSAGE_BYTES)

@@ -29,7 +29,7 @@ pub(super) enum Command {
     Click(Position, u32, u32, Vec<Key>),
     Drag(Target, Vec<Point>, Duration),
     Scroll(Position, i32, i32),
-    Paste(String),
+    Paste(Option<String>),
     Keys(Vec<Key>, Duration),
     Hold(Option<Position>, Vec<Control>, Duration),
     Release(String),
@@ -99,7 +99,7 @@ impl Command {
                         "Niri text insertion requires opting into clipboard paste",
                     ));
                 }
-                Self::Paste(a.text)
+                Self::Paste(Some(a.text))
             }
             Action::PressKeys(a) => {
                 if !(1..=16).contains(&a.keys.len()) {
@@ -257,7 +257,9 @@ mod tests {
             )
         };
         assert_eq!(text("β\n".into(), false).err(), Some(Code::Unimplemented));
-        assert!(matches!(text("β\n".into(), true), Ok(Command::Paste(value)) if value == "β\n"));
+        assert!(
+            matches!(text("β\n".into(), true), Ok(Command::Paste(Some(value))) if value == "β\n")
+        );
         assert!(text("β".repeat(32_768), true).is_ok());
         assert_eq!(
             text("β".repeat(32_769), true).err(),

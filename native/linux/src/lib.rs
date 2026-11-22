@@ -3,7 +3,7 @@
 mod interaction;
 mod screenshot;
 
-pub use interaction::NativeInteraction;
+pub use interaction::{NativeDesktop, NativeInteraction};
 
 use computer_use_protocol::v1::{
     ScreenshotRequest, ScreenshotResponse, ScreenshotTarget, StatusRequest, StatusResponse,

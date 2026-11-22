@@ -161,9 +161,13 @@ async fn status_through_stdio_and_grpc() {
 
     let listing = client.request(2, "tools/list", json!({})).await;
     let tools = listing["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 15, "{listing}");
+    assert_eq!(tools.len(), 19, "{listing}");
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap();
     assert_eq!(tool("backend_status")["annotations"]["readOnlyHint"], true);
+    assert_eq!(tool("clipboard_read")["annotations"]["readOnlyHint"], true);
+    for name in ["clipboard_copy", "clipboard_paste", "os_open"] {
+        assert_eq!(tool(name)["annotations"]["readOnlyHint"], false);
+    }
     for name in ["screenshot_screen", "screenshot_window"] {
         let screenshot = tool(name);
         assert_eq!(screenshot["inputSchema"]["properties"], json!({}));
@@ -204,6 +208,12 @@ async fn status_through_stdio_and_grpc() {
             "{call}"
         );
     }
+    let desktop = call_tool(&mut client, 7, "clipboard_read", json!({})).await;
+    assert_eq!(desktop["isError"], true, "{desktop}");
+    assert_eq!(
+        desktop["content"][0]["text"],
+        "This desktop tool is unavailable in the current backend; check backend_status.desktop."
+    );
     client.close().await;
     server.shutdown().await;
 }
