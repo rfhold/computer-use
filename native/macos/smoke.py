@@ -80,6 +80,8 @@ def check_mcp(mcp, env, args):
         print("backend_status:", json.dumps(status, sort_keys=True))
         if args.expect_interaction:
             check_interaction(client, status)
+        if args.expect_desktop:
+            check_desktop(client, status)
         if args.expect_legacy_status:
             assert status == {"platform": "macos"}, status
         if args.screenshots:
@@ -125,6 +127,21 @@ def check_interaction(client, status):
     print("Interaction tools, capability states, safe rejections, and empty release verified")
 
 
+def check_desktop(client, status):
+    capabilities = status["desktop"]
+    for name in ("clipboard_copy", "clipboard_read", "os_open"):
+        assert capabilities[name] == "supported", capabilities
+    assert capabilities["clipboard_paste"] in ("supported", "requires_permission"), capabilities
+    tools = request(client, 20, "tools/list")["tools"]
+    assert set(capabilities) <= {tool["name"] for tool in tools}, tools
+    for request_id, arguments in enumerate((
+        {"url": "file:///etc/hosts"}, {"path": "relative"}, {"url": "https://example.com", "path": "/tmp"},
+    ), 21):
+        result = request(client, request_id, "tools/call", name="os_open", arguments=arguments)
+        assert result.get("isError"), result
+    print("Desktop tools, capabilities, and safe open rejections verified")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, help="check an already open app bundle")
@@ -134,6 +151,7 @@ def main():
     contract = parser.add_mutually_exclusive_group()
     contract.add_argument("--expect-interaction", action="store_true", help="verify the new capability and tools contract")
     contract.add_argument("--expect-legacy-status", action="store_true", help="verify legacy status without capabilities")
+    parser.add_argument("--expect-desktop", action="store_true", help="verify desktop capabilities and reject invalid open targets")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--screenshots", action="store_true", help="capture and replace the clipboard")
     mode.add_argument("--expect-denied", action="store_true", help="check both tools without screen capture permission")

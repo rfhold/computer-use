@@ -132,7 +132,32 @@ Input shares the user's pointer and focus. A dispatch receipt does not
 confirm what the target app did. Observe the app before a retry after a
 partial or uncertain action.
 
+## Clipboard and open
+
+Check `backend_status.desktop` for these capabilities. A backend without
+these tools omits the `desktop` section.
+
+- `clipboard_copy` replaces the clipboard with `text`.
+- `clipboard_read` returns `text`, or `null` if the clipboard has no plain
+  text. The result enters the MCP client's context.
+- `clipboard_paste` sends Command+V to the focused app and requires
+  Accessibility permission. Pass `text` to replace the clipboard first,
+  or omit it to paste the current contents without a clipboard write.
+  The backend does not restore the previous contents. A dispatch receipt
+  does not confirm that the app accepted the paste.
+- `os_open` accepts exactly one of `url` (HTTP or HTTPS without credentials),
+  `path` (an absolute file or folder path), or `bundle_id` (an installed
+  app's bundle identifier). macOS chooses the handler. The tool does not
+  accept shell commands, launch arguments, or custom URL schemes.
+
+Clipboard text operations accept up to 65,536 UTF-8 bytes. The separate
+`interaction.clipboard_paste` capability refers to a `type_text` fallback,
+which macOS does not use. The legacy screenshot tools still copy PNGs.
+
 ## Verify
+
+Pass `--expect-desktop` to verify the desktop tools and invalid open targets
+without changing the clipboard or launching an app.
 
 Run the smoke test with Python 3.9 or later after both builds:
 

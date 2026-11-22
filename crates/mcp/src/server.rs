@@ -1,6 +1,11 @@
 use std::{io, path::PathBuf, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use computer_use_protocol::v1::{
+    ClipboardCopyRequest, ClipboardPasteRequest, ClipboardReadRequest,
+    GetDesktopCapabilitiesRequest, GetDesktopCapabilitiesResponse, OsOpenRequest,
+    desktop_service_client::DesktopServiceClient, os_open_request::Target,
+};
 use computer_use_protocol::{
     MAX_CAPTURE_MESSAGE_BYTES, MAX_SCREENSHOT_BYTES, MAX_SCREENSHOT_MESSAGE_BYTES,
     v1::{
@@ -14,6 +19,7 @@ use computer_use_protocol::{
     },
 };
 use hyper_util::rt::TokioIo;
+use rmcp::schemars;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     handler::server::{common::schema_for_input, tool::ToolCallContext, wrapper::Parameters},
@@ -44,10 +50,37 @@ const SCREENSHOT_RPC_TIMEOUT: Duration = Duration::from_secs(10);
 const ACTION_RPC_MARGIN: Duration = Duration::from_secs(10);
 const WAIT_RPC_MARGIN: Duration = Duration::from_secs(2);
 const BACKEND_UNAVAILABLE: &str = "Native backend unavailable. Open Computer Use and retry.";
+const DESKTOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ClipboardCopyParams {
+    /// Plain text to put on the clipboard (up to 65536 UTF-8 bytes).
+    text: String,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ClipboardPasteParams {
+    /// If supplied, replace the clipboard with this plain text before pasting.
+    text: Option<String>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OsOpenParams {
+    /// HTTP(S) URL to open. Supply exactly one target.
+    url: Option<String>,
+    /// Absolute file or folder path. Supply exactly one target.
+    path: Option<String>,
+    /// Installed application's bundle ID. Supply exactly one target.
+    bundle_id: Option<String>,
+}
 
 pub(crate) struct ComputerUse {
     backend: BackendClient<Channel>,
     interaction: InteractionServiceClient<Channel>,
+    desktop: DesktopServiceClient<Channel>,
     owner_token: [u8; 32],
 }
 
@@ -67,14 +100,15 @@ impl ComputerUse {
         Ok(Self {
             backend: BackendClient::new(channel.clone())
                 .max_decoding_message_size(MAX_SCREENSHOT_MESSAGE_BYTES),
-            interaction: InteractionServiceClient::new(channel)
+            interaction: InteractionServiceClient::new(channel.clone())
                 .max_decoding_message_size(MAX_CAPTURE_MESSAGE_BYTES),
+            desktop: DesktopServiceClient::new(channel),
             owner_token,
         })
     }
 
     #[tool(
-        description = "Report the native backend platform and interaction capabilities, if available.",
+        description = "Report the native backend platform and its interaction and desktop capabilities, if available.",
         annotations(read_only_hint = true)
     )]
     async fn backend_status(&self) -> CallToolResult {
@@ -84,9 +118,16 @@ impl ComputerUse {
         let mut interaction = self.interaction.clone();
         let mut capabilities = Request::new(GetCapabilitiesRequest {});
         capabilities.set_timeout(RPC_TIMEOUT);
-        let (status, capabilities) = tokio::join!(
+        let mut desktop = self.desktop.clone();
+        let mut desktop_capabilities = Request::new(GetDesktopCapabilitiesRequest {});
+        desktop_capabilities.set_timeout(RPC_TIMEOUT);
+        let (status, capabilities, desktop_capabilities) = tokio::join!(
             tokio::time::timeout(RPC_TIMEOUT, backend.status(request)),
             tokio::time::timeout(RPC_TIMEOUT, interaction.get_capabilities(capabilities)),
+            tokio::time::timeout(
+                RPC_TIMEOUT,
+                desktop.get_desktop_capabilities(desktop_capabilities)
+            ),
         );
         match status {
             Ok(Ok(response)) => {
@@ -104,6 +145,18 @@ impl ComputerUse {
                             json!(interaction_error(Code::DeadlineExceeded));
                     }
                 }
+                match desktop_capabilities {
+                    Ok(Ok(response)) => {
+                        result["desktop"] = desktop_capability_report(response.into_inner());
+                    }
+                    Ok(Err(status)) if status.code() == Code::Unimplemented => {}
+                    Ok(Err(status)) => {
+                        result["desktop_error"] = json!(desktop_error(status, false))
+                    }
+                    Err(_) => {
+                        result["desktop_error"] = json!("Desktop capability request timed out.")
+                    }
+                }
                 CallToolResult::structured(result)
             }
             Ok(Err(status)) if status.code() == Code::Unavailable => {
@@ -117,6 +170,89 @@ impl ComputerUse {
                 "Native backend status request timed out",
             )]),
         }
+    }
+
+    #[tool(
+        description = "Replace the clipboard with plain text (macOS).",
+        annotations(read_only_hint = false, destructive_hint = true)
+    )]
+    async fn clipboard_copy(
+        &self,
+        Parameters(p): Parameters<ClipboardCopyParams>,
+    ) -> CallToolResult {
+        if p.text.len() > 65_536 {
+            return tool_error("Expected at most 65536 UTF-8 bytes of text");
+        }
+        let mut desktop = self.desktop.clone();
+        desktop_call(
+            desktop.clipboard_copy(desktop_request(ClipboardCopyRequest { text: p.text })),
+            true,
+            |_| CallToolResult::structured(json!({"copied": true})),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Read plain text from the clipboard (macOS). Returns null if there is no plain text.",
+        annotations(read_only_hint = true)
+    )]
+    async fn clipboard_read(&self) -> CallToolResult {
+        let mut desktop = self.desktop.clone();
+        desktop_call(
+            desktop.clipboard_read(desktop_request(ClipboardReadRequest {})),
+            false,
+            |response| CallToolResult::structured(json!({"text": response.text})),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Send Command+V to the focused app (macOS). Optional text replaces the clipboard first; omit it to preserve the clipboard.",
+        annotations(read_only_hint = false, destructive_hint = true)
+    )]
+    async fn clipboard_paste(
+        &self,
+        Parameters(p): Parameters<ClipboardPasteParams>,
+    ) -> CallToolResult {
+        if p.text.as_ref().is_some_and(|text| text.len() > 65_536) {
+            return tool_error("Expected at most 65536 UTF-8 bytes of text");
+        }
+        let mut desktop = self.desktop.clone();
+        desktop_call(desktop.clipboard_paste(desktop_request(ClipboardPasteRequest { text: p.text })), true, |response| {
+            match ActionOutcome::try_from(response.outcome) {
+                Ok(ActionOutcome::Dispatched) => CallToolResult::structured(json!({"outcome": "dispatched"})),
+                outcome => CallToolResult::structured_error(json!({
+                    "outcome": if outcome == Ok(ActionOutcome::Partial) { "partial" } else { "indeterminate" },
+                    "message": "Check the clipboard and focused app before retrying."
+                })),
+            }
+        }).await
+    }
+
+    #[tool(
+        description = "Ask macOS to open one HTTP(S) URL, absolute file or folder path, or installed app bundle ID. Does not accept commands or launch arguments.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn os_open(&self, Parameters(p): Parameters<OsOpenParams>) -> CallToolResult {
+        let target = match (p.url, p.path, p.bundle_id) {
+            (Some(url), None, None) if valid_open_target(&url) => Target::Url(url),
+            (None, Some(path), None) if valid_open_target(&path) => Target::Path(path),
+            (None, None, Some(id)) if valid_open_target(&id) => Target::BundleId(id),
+            _ => return tool_error("Expected exactly one nonempty url, path, or bundle_id"),
+        };
+        let mut desktop = self.desktop.clone();
+        desktop_call(
+            desktop.os_open(desktop_request(OsOpenRequest {
+                target: Some(target),
+            })),
+            true,
+            |_| CallToolResult::structured(json!({"opened": true})),
+        )
+        .await
     }
 
     #[tool(
@@ -511,17 +647,17 @@ fn capture_metadata(capture: CaptureRef) -> Option<Value> {
     }))
 }
 
-fn capability_report(c: GetCapabilitiesResponse) -> Value {
-    fn state(value: i32) -> &'static str {
-        match CapabilityState::try_from(value) {
-            Ok(CapabilityState::Supported) => "supported",
-            Ok(CapabilityState::Unsupported) => "unsupported",
-            Ok(CapabilityState::RequiresPermission) => "requires_permission",
-            Ok(CapabilityState::RequiresEnablement) => "requires_enablement",
-            _ => "unknown",
-        }
+fn state(value: i32) -> &'static str {
+    match CapabilityState::try_from(value) {
+        Ok(CapabilityState::Supported) => "supported",
+        Ok(CapabilityState::Unsupported) => "unsupported",
+        Ok(CapabilityState::RequiresPermission) => "requires_permission",
+        Ok(CapabilityState::RequiresEnablement) => "requires_enablement",
+        _ => "unknown",
     }
+}
 
+fn capability_report(c: GetCapabilitiesResponse) -> Value {
     json!({
         "capture_focused_screen": state(c.capture_focused_screen),
         "capture_focused_window": state(c.capture_focused_window),
@@ -535,6 +671,57 @@ fn capability_report(c: GetCapabilitiesResponse) -> Value {
         "wait_focused_screen": state(c.wait_focused_screen),
         "wait_focused_window": state(c.wait_focused_window),
     })
+}
+
+fn desktop_capability_report(c: GetDesktopCapabilitiesResponse) -> Value {
+    json!({
+        "clipboard_copy": state(c.clipboard_copy),
+        "clipboard_read": state(c.clipboard_read),
+        "clipboard_paste": state(c.clipboard_paste),
+        "os_open": state(c.os_open),
+    })
+}
+
+fn valid_open_target(value: &str) -> bool {
+    (1..=8192).contains(&value.len()) && !value.chars().any(char::is_control)
+}
+
+fn desktop_request<T>(body: T) -> Request<T> {
+    let mut request = Request::new(body);
+    request.set_timeout(DESKTOP_TIMEOUT);
+    request
+}
+
+async fn desktop_call<T>(
+    rpc: impl Future<Output = Result<tonic::Response<T>, tonic::Status>>,
+    mutates: bool,
+    on_success: impl FnOnce(T) -> CallToolResult,
+) -> CallToolResult {
+    let status = match tokio::time::timeout(DESKTOP_TIMEOUT, rpc).await {
+        Ok(Ok(response)) => return on_success(response.into_inner()),
+        Ok(Err(status)) => status,
+        Err(_) => tonic::Status::deadline_exceeded("Desktop request timed out."),
+    };
+    let message = desktop_error(status, mutates);
+    tool_error(message)
+}
+
+fn desktop_error(status: tonic::Status, mutates: bool) -> String {
+    match status.code() {
+        Code::Unimplemented => {
+            "This tool requires a macOS backend that supports desktop tools.".into()
+        }
+        Code::InvalidArgument
+        | Code::FailedPrecondition
+        | Code::NotFound
+        | Code::ResourceExhausted => status.message().into(),
+        Code::PermissionDenied => "Desktop permission denied; check backend_status.".into(),
+        code if mutates => {
+            format!("Desktop request outcome is unknown ({code}); check before retrying.")
+        }
+        Code::Unavailable => BACKEND_UNAVAILABLE.into(),
+        code => format!("Desktop request failed: {code}"),
+    }
 }
 
 fn tool_error(message: impl Into<String>) -> CallToolResult {

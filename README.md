@@ -205,6 +205,12 @@ The pointer and keyboard focus are shared with other callers and the desktop
 user. An action receipt reports dispatch, not application success. If dispatch
 was partial or uncertain, observe the target before deciding whether to retry.
 
+On macOS, `clipboard_copy` writes plain text, `clipboard_read` reads it, and
+`clipboard_paste` sends Command+V to the focused app. `os_open` opens HTTP(S)
+links, absolute file or folder paths, or installed apps by bundle ID.
+Check `backend_status.desktop` for availability. See the
+[macOS backend guide](native/macos/README.md#clipboard-and-open) for details.
+
 On Niri, interaction supports a single display, not window-relative input.
 Capture IDs can expire from the bounded cache. Once the backend detects a
 geometry change, it rejects older captures for that display. Niri cannot check

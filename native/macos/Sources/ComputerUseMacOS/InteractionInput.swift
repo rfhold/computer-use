@@ -49,6 +49,7 @@ final class InteractionInput {
 
     func perform(
         _ request: ComputerUse_V1_PerformActionRequest,
+        preparePaste: (() throws -> Bool)? = nil,
         lookup: @escaping (String) throws -> CaptureGeometry,
         verify: @escaping (CaptureGeometry) throws -> Void
     ) async throws -> ComputerUse_V1_PerformActionResponse {
@@ -80,7 +81,7 @@ final class InteractionInput {
         guard !stopped else { throw Self.stopping }
 
         let task = Task {
-            try await run(action, owner: owner, lookup: lookup, verify: verify)
+            try await run(action, owner: owner, preparePaste: preparePaste, lookup: lookup, verify: verify)
         }
         activeTask = task
         defer { activeTask = nil }
@@ -118,6 +119,7 @@ final class InteractionInput {
 
     private func run(
         _ action: ComputerUse_V1_PerformActionRequest.OneOf_Action, owner: Data,
+        preparePaste: (() throws -> Bool)?,
         lookup: (String) throws -> CaptureGeometry, verify: (CaptureGeometry) throws -> Void
     ) async throws -> ComputerUse_V1_PerformActionResponse {
         try ready()
@@ -212,6 +214,15 @@ final class InteractionInput {
                 }
                 let duration = try duration(a.hasDurationMs ? a.durationMs : nil, default: 0)
                 try validateAvailable(chord)
+                if let preparePaste {
+                    guard modifiers.isEmpty, keys.isEmpty else { throw conflict }
+                    try Task.checkCancellation()
+                    do {
+                        if try preparePaste() { sequence.sent += 1 }
+                    } catch {
+                        return receipt(.indeterminate)
+                    }
+                }
                 for key in chord { try pressKey(key, owner: owner, on: sequence) }
                 if duration > 0 { try await clock.sleepUntil(clock.now() + .milliseconds(duration)) }
             case .typeText(let a):

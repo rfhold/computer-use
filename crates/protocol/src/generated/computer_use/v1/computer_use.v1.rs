@@ -467,4 +467,66 @@ impl WaitOutcome {
         }
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetDesktopCapabilitiesRequest {
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetDesktopCapabilitiesResponse {
+    #[prost(enumeration="CapabilityState", tag="1")]
+    pub clipboard_copy: i32,
+    #[prost(enumeration="CapabilityState", tag="2")]
+    pub clipboard_read: i32,
+    #[prost(enumeration="CapabilityState", tag="3")]
+    pub clipboard_paste: i32,
+    #[prost(enumeration="CapabilityState", tag="4")]
+    pub os_open: i32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ClipboardCopyRequest {
+    #[prost(string, tag="1")]
+    pub text: ::prost::alloc::string::String,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ClipboardCopyResponse {
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ClipboardReadRequest {
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ClipboardReadResponse {
+    /// Absent when the clipboard has no plain text.
+    #[prost(string, optional, tag="1")]
+    pub text: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ClipboardPasteRequest {
+    /// Absent preserves the clipboard. Present replaces it before dispatch.
+    #[prost(string, optional, tag="1")]
+    pub text: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ClipboardPasteResponse {
+    #[prost(enumeration="ActionOutcome", tag="1")]
+    pub outcome: i32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct OsOpenRequest {
+    #[prost(oneof="os_open_request::Target", tags="1, 2, 3")]
+    pub target: ::core::option::Option<os_open_request::Target>,
+}
+/// Nested message and enum types in `OsOpenRequest`.
+pub mod os_open_request {
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Target {
+        #[prost(string, tag="1")]
+        Url(::prost::alloc::string::String),
+        #[prost(string, tag="2")]
+        Path(::prost::alloc::string::String),
+        #[prost(string, tag="3")]
+        BundleId(::prost::alloc::string::String),
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct OsOpenResponse {
+}
 // @@protoc_insertion_point(module)

@@ -51,9 +51,13 @@ struct BackendMain {
         )
         let tracksDisplays = DisplayLayout.startTracking()
         defer { if tracksDisplays { DisplayLayout.stopTracking() } }
-        let desktop = DesktopInteraction(input: InteractionInput(), tracksDisplays: tracksDisplays)
+        let input = InteractionInput()
+        let desktop = DesktopInteraction(input: input, tracksDisplays: tracksDisplays)
         defer { desktop.shutdown() }
-        let server = GRPCServer(transport: transport, services: [BackendService(), InteractionService(desktop: desktop)])
+        let server = GRPCServer(transport: transport, services: [
+            BackendService(), InteractionService(desktop: desktop),
+            DesktopService(actions: DesktopActions(input: input)),
+        ])
         let serving = Task { try await server.serve() }
         let shutdown: @Sendable () -> Void = {
             Task { @MainActor in

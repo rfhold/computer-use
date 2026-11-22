@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package computer_use.v1;
+
+import "computer_use/v1/interaction.proto";
+
+service DesktopService {
+  rpc GetDesktopCapabilities(GetDesktopCapabilitiesRequest) returns (GetDesktopCapabilitiesResponse);
+  rpc ClipboardCopy(ClipboardCopyRequest) returns (ClipboardCopyResponse);
+  rpc ClipboardRead(ClipboardReadRequest) returns (ClipboardReadResponse);
+  rpc ClipboardPaste(ClipboardPasteRequest) returns (ClipboardPasteResponse);
+  rpc OsOpen(OsOpenRequest) returns (OsOpenResponse);
+}
+
+message GetDesktopCapabilitiesRequest {}
+
+message GetDesktopCapabilitiesResponse {
+  CapabilityState clipboard_copy = 1;
+  CapabilityState clipboard_read = 2;
+  CapabilityState clipboard_paste = 3;
+  CapabilityState os_open = 4;
+}
+
+message ClipboardCopyRequest {
+  string text = 1;
+}
+
+message ClipboardCopyResponse {}
+
+message ClipboardReadRequest {}
+
+message ClipboardReadResponse {
+  // Absent when the clipboard has no plain text.
+  optional string text = 1;
+}
+
+message ClipboardPasteRequest {
+  // Absent preserves the clipboard. Present replaces it before dispatch.
+  optional string text = 1;
+}
+
+message ClipboardPasteResponse {
+  ActionOutcome outcome = 1;
+}
+
+message OsOpenRequest {
+  oneof target {
+    string url = 1;
+    string path = 2;
+    string bundle_id = 3;
+  }
+}
+
+message OsOpenResponse {}

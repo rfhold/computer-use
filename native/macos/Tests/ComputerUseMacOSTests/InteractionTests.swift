@@ -60,6 +60,63 @@ struct CaptureTests {
 
 @MainActor
 struct ServiceTests {
+    @Test func clipboardCopyReadAndPaste() async throws {
+        let sink = FakeSink()
+        let input = InteractionInput(sink: sink) { name in
+            if name == "Meta" { return DesktopKey(code: 55, modifier: .command) }
+            #expect(name == "v")
+            return DesktopKey(code: 9)
+        }
+        var clipboard: String?
+        var writes = 0
+        let desktop = DesktopActions(input: input, read: { clipboard }, write: {
+            clipboard = $0
+            writes += 1
+        })
+        #expect(try !desktop.readText().hasText)
+        try desktop.copy("café")
+        #expect(try desktop.readText().text == "café")
+        sink.allowed = false
+        #expect(desktop.capabilities().clipboardPaste == .requiresPermission)
+        await expectCode(.permissionDenied) { try await desktop.paste("not written") }
+        #expect(writes == 1 && sink.events.isEmpty)
+        sink.allowed = true
+        #expect(try await desktop.paste(nil).outcome == .dispatched)
+        #expect(writes == 1)
+        #expect(sink.events.map(\.event) == [.key(55, down: true), .key(9, down: true), .key(9, down: false), .key(55, down: false)])
+        #expect(try await desktop.paste("").outcome == .dispatched)
+        #expect(writes == 2 && clipboard == "")
+        #expect(try desktop.readText().hasText)
+        await expectCode(.invalidArgument) { try desktop.copy(String(repeating: "é", count: 32_769)) }
+        #expect(writes == 2)
+        sink.failOn = .key(55, down: true)
+        #expect(try await desktop.paste("written").outcome == .partial)
+        #expect(clipboard == "written")
+    }
+
+    @Test func osOpenValidatesAndRoutesTargets() async throws {
+        let app = URL(fileURLWithPath: "/fixture/Example.app")
+        var opened: [URL] = []
+        let desktop = DesktopActions(input: InteractionInput(sink: FakeSink()), resolveApp: {
+            $0 == "com.example.App" ? app : nil
+        }, open: { opened.append($0); return true })
+        try desktop.openTarget(.url("https://example.com/a"))
+        try desktop.openTarget(.path("/private/tmp"))
+        try desktop.openTarget(.bundleID("com.example.App"))
+        #expect(opened.count == 3)
+        #expect(opened.first?.host == "example.com")
+        #expect(opened.dropFirst().first?.path == "/private/tmp")
+        #expect(opened.last == app)
+        for target: ComputerUse_V1_OsOpenRequest.OneOf_Target? in [
+            nil, .url("file:///etc/hosts"), .url("https:///no-host"),
+            .url("https://user@example.org"), .path("relative"), .bundleID("Example App"),
+        ] {
+            await expectCode(.invalidArgument) { try desktop.openTarget(target) }
+        }
+        await expectCode(.notFound) { try desktop.openTarget(.bundleID("com.example.Missing")) }
+        #expect(opened.count == 3)
+    }
+
     @Test func quartzBuildsEventsWithoutPosting() throws {
         let quartz = QuartzInput()
         let point = CGPoint(x: -10, y: 6)
