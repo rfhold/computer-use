@@ -109,12 +109,16 @@ app if macOS requests it. RPCs do not prompt for Accessibility permission.
 For screen capture, check **Screen & System Audio Recording** in the same
 settings area. The legacy screenshot tools keep their first-use prompt.
 
-The new capture and wait tools never change the pasteboard. A capture ID
-refers to one display and its top-left image pixels. Take a fresh capture
-if the display layout changes or an ID expires. Visual waits compare each
-sample with the baseline on the same display, even if focus changes.
-Window-relative capture, input, and waits are not part of the new tools on
-macOS. The legacy window screenshot still works.
+`capture` and `wait_for_change` never change the pasteboard. Use
+`{"target":"focused_window"}` to capture the frontmost window as a PNG.
+Window capture requires screen capture permission, not Accessibility
+permission. Its capture ID does not support pointer input or visual waits.
+The legacy window screenshot still works and replaces the pasteboard.
+
+A `focused_screen` capture ID refers to one display and its top-left image
+pixels. Take a fresh capture if the display layout changes or an ID expires.
+Visual waits compare each sample with the baseline on the same display,
+even if focus changes.
 
 Keyboard input goes to the app with focus. `Meta` means Command and `Alt`
 means Option. Printable chord keys depend on the active keyboard layout.
@@ -178,8 +182,11 @@ The capture checks replace the pasteboard. They compare its PNG bytes to
 the MCP result without saving or printing an image.
 
 `--expect-interaction` checks the tool list, permission states, and safe
-rejections. It does not send desktop events or request permissions. For a
-live test, launch a disposable bundle with a distinct bundle identifier and
+rejections. It does not send desktop events or request permissions. With
+screen capture permission and a normal window in focus, pass
+`--capture-window` to check the window PNG, its dimensions, and that the
+pasteboard change count stays the same. For a live input test, launch a
+disposable bundle with a distinct bundle identifier and
 the same short, private `XDG_RUNTIME_DIR` for the app and helper. Use a
 scratch window and confirm its focus before each input call. Test the fresh
 capture, exact pointer position, literal text, hold release, and a visual wait

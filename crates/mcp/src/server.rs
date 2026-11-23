@@ -256,7 +256,7 @@ impl ComputerUse {
     }
 
     #[tool(
-        description = "Capture the focused monitor or window as a PNG without touching the clipboard. Returns capture_id, width, and height for reusable image-relative operations.",
+        description = "Capture the focused monitor or window as a PNG without touching the clipboard. Returns capture_id, width, and height. Check backend_status for pointer and visual wait support for the target.",
         annotations(read_only_hint = true)
     )]
     async fn capture(&self, Parameters(p): Parameters<CaptureParams>) -> CallToolResult {

@@ -25,10 +25,13 @@ struct InteractionClock: Sendable {
 
 @MainActor
 final class DesktopInteraction {
+    private static let windowCapturePrefix = "window-"
+
     private let screenAllowed: () -> Bool
     private let layout: () throws -> DisplayLayout
     private let focusedDisplay: @MainActor ([CGDirectDisplayID]) -> CGDirectDisplayID?
     private let image: @MainActor (CGDirectDisplayID) async throws -> CGImage
+    private let windowImage: @MainActor () async throws -> CGImage
     private let clock: InteractionClock
     private let input: InteractionInput
     private let tracksDisplays: Bool
@@ -43,6 +46,9 @@ final class DesktopInteraction {
         image: @escaping @MainActor (CGDirectDisplayID) async throws -> CGImage = {
             try await Screenshot.captureImage(.focusedScreen, displayID: $0)
         },
+        windowImage: @escaping @MainActor () async throws -> CGImage = {
+            try await Screenshot.captureImage(.focusedWindow)
+        },
         clock: InteractionClock = InteractionClock(),
         input: InteractionInput, tracksDisplays: Bool = true
     ) {
@@ -50,6 +56,7 @@ final class DesktopInteraction {
         self.layout = layout
         self.focusedDisplay = focusedDisplay
         self.image = image
+        self.windowImage = windowImage
         self.clock = clock
         self.input = input
         self.tracksDisplays = tracksDisplays
@@ -66,7 +73,7 @@ final class DesktopInteraction {
         result.pressKeys = events ? .supported : .requiresPermission
         result.keyHold = result.pressKeys
         result.typeText = result.pressKeys
-        result.captureFocusedWindow = .unsupported
+        result.captureFocusedWindow = screen ? .supported : .requiresPermission
         result.waitFocusedWindow = .unsupported
         result.pointerFocusedWindow = .unsupported
         result.clipboardPaste = .unsupported
@@ -74,14 +81,13 @@ final class DesktopInteraction {
     }
 
     func capture(_ request: ComputerUse_V1_CaptureRequest) async throws -> ComputerUse_V1_CaptureResponse {
+        let deadline = clock.now() + .seconds(8)
         switch request.target {
         case .focusedScreen: break
-        case .focusedWindow:
-            throw RPCError(code: .unimplemented, message: "Window-relative interaction is not available on macOS")
+        case .focusedWindow: return try await captureWindow(until: deadline)
         default: throw InteractionValidation.invalid("Expected a focused display or window")
         }
-        let deadline = clock.now() + .seconds(8)
-        try requireScreenPermission()
+        try requireDisplayCapture()
         let initial = try layout()
         guard let id = focusedDisplay(initial.displays.map(\.id)),
               let display = initial.displays.first(where: { $0.id == id }) else { throw DisplayLayout.unavailable }
@@ -99,14 +105,43 @@ final class DesktopInteraction {
         return response
     }
 
+    private func captureWindow(until deadline: ContinuousClock.Instant) async throws -> ComputerUse_V1_CaptureResponse {
+        try requireScreenPermission()
+        let (ref, png) = try await observe(until: deadline) {
+            let bitmap: CGImage
+            do {
+                bitmap = try await self.windowImage()
+            } catch {
+                try Task.checkCancellation()
+                try self.requireScreenPermission()
+                throw error
+            }
+            guard let width = UInt32(exactly: bitmap.width), width > 0,
+                  let height = UInt32(exactly: bitmap.height), height > 0 else {
+                throw RPCError(code: .failedPrecondition, message: "The window has no valid image dimensions")
+            }
+            let png = try await Self.compute { try Screenshot.encodePNG(bitmap) }
+            let ref = ComputerUse_V1_CaptureRef.with {
+                $0.captureID = Self.windowCapturePrefix + UUID().uuidString
+                $0.width = width
+                $0.height = height
+            }
+            return (ref, png)
+        }
+        try requireScreenPermission()
+        return .with {
+            $0.capture = ref
+            $0.png = png
+        }
+    }
+
     func performAction(_ request: ComputerUse_V1_PerformActionRequest) async throws -> ComputerUse_V1_PerformActionResponse {
         try await input.perform(request) { id in
-            try self.requireScreenPermission()
-            let geometry = try self.cache.find(id).geometry
+            let geometry = try self.displayFrame(id).geometry
             try self.verify(geometry.layout)
             return geometry
         } verify: { geometry in
-            try self.requireScreenPermission()
+            try self.requireDisplayCapture()
             try self.verify(geometry.layout)
         }
     }
@@ -118,8 +153,7 @@ final class DesktopInteraction {
         guard request.hasRegion, threshold.isFinite, threshold > 0, threshold <= 100 else {
             throw InteractionValidation.invalid("Expected a region and a finite change percentage in (0, 100]")
         }
-        try requireScreenPermission()
-        let baseline = try cache.find(request.baselineCaptureID)
+        let baseline = try displayFrame(request.baselineCaptureID)
         let geometry = baseline.geometry
         let region = try CaptureRegion(request.region, geometry: geometry)
         guard waiting < 2 else { throw Self.observationLimit }
@@ -138,7 +172,7 @@ final class DesktopInteraction {
         }
         while clock.now() < deadline {
             try Task.checkCancellation()
-            try requireScreenPermission()
+            try requireDisplayCapture()
             let next = clock.now() + .milliseconds(100)
             do {
                 let (frame, percentage) = try await observe(until: deadline) {
@@ -168,12 +202,24 @@ final class DesktopInteraction {
     func shutdown() { input.shutdown() }
 
     private func requireScreenPermission() throws {
-        guard tracksDisplays else {
-            throw RPCError(code: .unimplemented, message: "Could not track macOS display changes")
-        }
         guard screenAllowed() else {
             throw RPCError(code: .permissionDenied, message: "Allow Screen & System Audio Recording for Computer Use")
         }
+    }
+
+    private func requireDisplayCapture() throws {
+        guard tracksDisplays else {
+            throw RPCError(code: .unimplemented, message: "Could not track macOS display changes")
+        }
+        try requireScreenPermission()
+    }
+
+    private func displayFrame(_ id: String) throws -> CaptureFrame {
+        if id.hasPrefix(Self.windowCapturePrefix) {
+            throw RPCError(code: .unimplemented, message: "Window captures do not support pointer input or visual waits on macOS")
+        }
+        try requireDisplayCapture()
+        return try cache.find(id)
     }
 
     private func verify(_ baseline: DisplayLayout) throws {
@@ -187,12 +233,12 @@ final class DesktopInteraction {
             bitmap = try await image(display.id)
         } catch {
             try Task.checkCancellation()
-            try requireScreenPermission()
+            try requireDisplayCapture()
             try verify(initial)
             throw error
         }
         try Task.checkCancellation()
-        try requireScreenPermission()
+        try requireDisplayCapture()
         try verify(initial)
         return (CaptureGeometry(layout: initial, display: display, width: bitmap.width, height: bitmap.height), bitmap)
     }

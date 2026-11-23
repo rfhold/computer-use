@@ -140,15 +140,56 @@ struct ServiceTests {
         #expect(f.service.capabilities().pointerFocusedScreen == .requiresPermission)
         #expect(f.service.capabilities().pressKeys == .requiresPermission)
         #expect(f.service.capabilities().clipboardPaste == .unsupported)
-        #expect(f.service.capabilities().captureFocusedWindow == .unsupported)
+        #expect(f.service.capabilities().captureFocusedWindow == .requiresPermission)
         await expectCode(.permissionDenied) { try await f.capture() }
+        await expectCode(.permissionDenied) { try await f.capture(.focusedWindow) }
         await expectCode(.permissionDenied) { try await f.act(.pressKeys(.with { $0.keys = ["a"] })) }
-        #expect(f.sampled.isEmpty && f.sink.events.isEmpty)
+        #expect(f.sampled.isEmpty && f.windowSamples == 0 && f.sink.events.isEmpty)
         f.sink.allowed = true
         #expect(f.service.capabilities().pressKeys == .supported)
         #expect(f.service.capabilities().pointerFocusedScreen == .requiresPermission)
         f.screen = true
         #expect(f.service.capabilities().pointerFocusedScreen == .supported)
+    }
+
+    @Test func windowCaptureDoesNotRequireDisplayTrackingOrAccessibility() async throws {
+        let f = Fixture(tracksDisplays: false)
+        f.sink.allowed = false
+        let capabilities = f.service.capabilities()
+        #expect(capabilities.captureFocusedScreen == .unsupported)
+        #expect(capabilities.captureFocusedWindow == .supported)
+        #expect(capabilities.pointerFocusedWindow == .unsupported && capabilities.waitFocusedWindow == .unsupported)
+        let capture = try await f.capture(.focusedWindow)
+        let bitmap = try bitmap(top: f.top)
+        #expect(capture.hasCapture && !capture.capture.captureID.isEmpty)
+        #expect(capture.capture.width == bitmap.width && capture.capture.height == bitmap.height)
+        #expect(capture.png == (try Screenshot.encodePNG(bitmap)))
+        #expect(f.windowSamples == 1 && f.sampled.isEmpty && f.sink.events.isEmpty)
+    }
+
+    @Test func windowCaptureIDCannotDriveDisplayInputOrWaits() async throws {
+        let f = Fixture()
+        let display = try await f.capture().capture.captureID
+        let window = try await f.capture(.focusedWindow).capture.captureID
+        await expectCode(.unimplemented) {
+            try await f.act(.movePointer(.with { $0.captureID = window; $0.point = .init() }))
+        }
+        await expectCode(.unimplemented) {
+            try await f.service.waitForChange(waitRequest(window))
+        }
+        #expect(f.windowSamples == 1 && f.sampled == [1] && f.sink.events.isEmpty)
+        let move = try await f.act(.movePointer(.with { $0.captureID = display; $0.point = .init() }))
+        #expect(move.outcome == .dispatched)
+        f.top = 255
+        let wait = try await f.service.waitForChange(waitRequest(display, threshold: 50))
+        #expect(wait.outcome == .changed)
+    }
+
+    @Test func windowCaptureReportsPermissionLossDuringFailedSample() async {
+        let f = Fixture()
+        f.revokeScreenOnWindowSample = true
+        await expectCode(.permissionDenied) { try await f.capture(.focusedWindow) }
+        #expect(f.windowSamples == 1)
     }
 
     @Test func waitUsesOriginalDisplayAndBaseline() async throws {
@@ -360,11 +401,13 @@ private final class Fixture {
     var focus: CGDirectDisplayID = 1
     var top: UInt8 = 0
     var sampled: [CGDirectDisplayID] = []
+    var windowSamples = 0
+    var revokeScreenOnWindowSample = false
     var sampleDelay: Duration?
 
     private(set) var service: DesktopInteraction!
 
-    init() {
+    init(tracksDisplays: Bool = true) {
         service = DesktopInteraction(
             screenAllowed: { [unowned self] in self.screen },
             layout: { [unowned self] in fixtureGeometry(generation: self.generation).layout },
@@ -374,6 +417,14 @@ private final class Fixture {
                 if let delay = self.sampleDelay { try await Task.sleep(for: delay) }
                 return try bitmap(top: self.top)
             },
+            windowImage: { [unowned self] in
+                self.windowSamples += 1
+                if self.revokeScreenOnWindowSample {
+                    self.screen = false
+                    throw RPCError(code: .internalError, message: "Fixture window capture failed")
+                }
+                return try bitmap(top: self.top)
+            },
             input: InteractionInput(sink: sink) { name in
                 switch name {
                 case "a": return DesktopKey(code: 0)
@@ -381,12 +432,13 @@ private final class Fixture {
                 case "Meta": return DesktopKey(code: 55, modifier: .command)
                 default: throw InteractionValidation.invalid("Unsupported fixture key")
                 }
-            }
+            },
+            tracksDisplays: tracksDisplays
         )
     }
 
-    func capture() async throws -> ComputerUse_V1_CaptureResponse {
-        try await service.capture(.with { $0.target = .focusedScreen })
+    func capture(_ target: ComputerUse_V1_ScreenshotTarget = .focusedScreen) async throws -> ComputerUse_V1_CaptureResponse {
+        try await service.capture(.with { $0.target = target })
     }
 
     func act(_ action: ComputerUse_V1_PerformActionRequest.OneOf_Action, owner: UInt8 = 1) async throws -> ComputerUse_V1_PerformActionResponse {

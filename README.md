@@ -196,7 +196,12 @@ legacy tools.
 | `key_down`, `pointer_down`, `release_hold`, `release_all` | Hold an input across calls and release holds owned by this MCP process. |
 | `wait_for_change` | Compare a rectangle to a baseline capture without blocking input or changing the clipboard. |
 
-Take a baseline with `capture`, act on it, then call `wait_for_change` with
+On macOS, `capture` accepts `focused_screen` or `focused_window`. Window
+captures return a PNG and dimensions, but do not support pointer input or
+visual waits. On Linux, only Niri supports `capture`, and only for
+`focused_screen`.
+
+Take a display baseline with `capture`, act on it, then call `wait_for_change` with
 `baseline_capture_id`, `region`, `min_changed_pct`, and an optional `timeout_ms`.
 A visual wait compares each sample to the baseline, not the previous sample.
 Holds and waits default to 5 seconds and accept up to 60 seconds.
