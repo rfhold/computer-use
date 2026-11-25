@@ -33,23 +33,9 @@ internal enum ComputerUse_V1_Backend: Sendable {
                 type: .unary
             )
         }
-        /// Namespace for "Screenshot" metadata.
-        internal enum Screenshot: Sendable {
-            /// Request type for "Screenshot".
-            internal typealias Input = ComputerUse_V1_ScreenshotRequest
-            /// Response type for "Screenshot".
-            internal typealias Output = ComputerUse_V1_ScreenshotResponse
-            /// Descriptor for "Screenshot".
-            internal static let descriptor = GRPCCore.MethodDescriptor(
-                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "computer_use.v1.Backend"),
-                method: "Screenshot",
-                type: .unary
-            )
-        }
         /// Descriptors for all methods in the "computer_use.v1.Backend" service.
         internal static let descriptors: [GRPCCore.MethodDescriptor] = [
-            Status.descriptor,
-            Screenshot.descriptor
+            Status.descriptor
         ]
     }
 }
@@ -89,20 +75,6 @@ extension ComputerUse_V1_Backend {
             request: GRPCCore.StreamingServerRequest<ComputerUse_V1_StatusRequest>,
             context: GRPCCore.ServerContext
         ) async throws -> GRPCCore.StreamingServerResponse<ComputerUse_V1_StatusResponse>
-
-        /// Handle the "Screenshot" method.
-        ///
-        /// - Parameters:
-        ///   - request: A streaming request of `ComputerUse_V1_ScreenshotRequest` messages.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A streaming response of `ComputerUse_V1_ScreenshotResponse` messages.
-        func screenshot(
-            request: GRPCCore.StreamingServerRequest<ComputerUse_V1_ScreenshotRequest>,
-            context: GRPCCore.ServerContext
-        ) async throws -> GRPCCore.StreamingServerResponse<ComputerUse_V1_ScreenshotResponse>
     }
 
     /// Service protocol for the "computer_use.v1.Backend" service.
@@ -126,20 +98,6 @@ extension ComputerUse_V1_Backend {
             request: GRPCCore.ServerRequest<ComputerUse_V1_StatusRequest>,
             context: GRPCCore.ServerContext
         ) async throws -> GRPCCore.ServerResponse<ComputerUse_V1_StatusResponse>
-
-        /// Handle the "Screenshot" method.
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `ComputerUse_V1_ScreenshotRequest` message.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A response containing a single `ComputerUse_V1_ScreenshotResponse` message.
-        func screenshot(
-            request: GRPCCore.ServerRequest<ComputerUse_V1_ScreenshotRequest>,
-            context: GRPCCore.ServerContext
-        ) async throws -> GRPCCore.ServerResponse<ComputerUse_V1_ScreenshotResponse>
     }
 
     /// Simple service protocol for the "computer_use.v1.Backend" service.
@@ -161,20 +119,6 @@ extension ComputerUse_V1_Backend {
             request: ComputerUse_V1_StatusRequest,
             context: GRPCCore.ServerContext
         ) async throws -> ComputerUse_V1_StatusResponse
-
-        /// Handle the "Screenshot" method.
-        ///
-        /// - Parameters:
-        ///   - request: A `ComputerUse_V1_ScreenshotRequest` message.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A `ComputerUse_V1_ScreenshotResponse` to respond with.
-        func screenshot(
-            request: ComputerUse_V1_ScreenshotRequest,
-            context: GRPCCore.ServerContext
-        ) async throws -> ComputerUse_V1_ScreenshotResponse
     }
 }
 
@@ -188,17 +132,6 @@ extension ComputerUse_V1_Backend.StreamingServiceProtocol {
             serializer: GRPCProtobuf.ProtobufSerializer<ComputerUse_V1_StatusResponse>(),
             handler: { request, context in
                 try await self.status(
-                    request: request,
-                    context: context
-                )
-            }
-        )
-        router.registerHandler(
-            forMethod: ComputerUse_V1_Backend.Method.Screenshot.descriptor,
-            deserializer: GRPCProtobuf.ProtobufDeserializer<ComputerUse_V1_ScreenshotRequest>(),
-            serializer: GRPCProtobuf.ProtobufSerializer<ComputerUse_V1_ScreenshotResponse>(),
-            handler: { request, context in
-                try await self.screenshot(
                     request: request,
                     context: context
                 )
@@ -220,17 +153,6 @@ extension ComputerUse_V1_Backend.ServiceProtocol {
         )
         return GRPCCore.StreamingServerResponse(single: response)
     }
-
-    internal func screenshot(
-        request: GRPCCore.StreamingServerRequest<ComputerUse_V1_ScreenshotRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.StreamingServerResponse<ComputerUse_V1_ScreenshotResponse> {
-        let response = try await self.screenshot(
-            request: GRPCCore.ServerRequest(stream: request),
-            context: context
-        )
-        return GRPCCore.StreamingServerResponse(single: response)
-    }
 }
 
 // Default implementation of methods from 'ServiceProtocol'.
@@ -242,19 +164,6 @@ extension ComputerUse_V1_Backend.SimpleServiceProtocol {
     ) async throws -> GRPCCore.ServerResponse<ComputerUse_V1_StatusResponse> {
         return GRPCCore.ServerResponse<ComputerUse_V1_StatusResponse>(
             message: try await self.status(
-                request: request.message,
-                context: context
-            ),
-            metadata: [:]
-        )
-    }
-
-    internal func screenshot(
-        request: GRPCCore.ServerRequest<ComputerUse_V1_ScreenshotRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.ServerResponse<ComputerUse_V1_ScreenshotResponse> {
-        return GRPCCore.ServerResponse<ComputerUse_V1_ScreenshotResponse>(
-            message: try await self.screenshot(
                 request: request.message,
                 context: context
             ),

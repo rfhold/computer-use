@@ -16,6 +16,7 @@ import time
 
 VERSION = "2026-07-28"
 ROOT = Path(__file__).resolve().parents[2]
+CAPTURE_TARGETS = ("focused_window", "focused_screen")
 
 
 def request(client, request_id, method, **params):
@@ -50,42 +51,31 @@ def stop(process, sig):
             raise
 
 
-def check_screenshot(client, request_id, name):
-    result = request(client, request_id, "tools/call", name=name)
-    if result.get("isError"):
-        raise RuntimeError(f"{name}: {result['content'][0]['text']}")
-    image, = result["content"]
-    assert image["type"] == "image" and image["mimeType"] == "image/png"
-    png = base64.b64decode(image["data"], validate=True)
-    assert png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) <= 11 * 1024 * 1024
-    clipboard = subprocess.check_output(["swift", "-e", """
-        import AppKit
-        import Foundation
-        guard let data = NSPasteboard.general.data(forType: .png) else { exit(1) }
-        FileHandle.standardOutput.write(data)
-    """], timeout=15)
-    assert clipboard == png, f"{name}: clipboard PNG differs"
-    print(f"{name}: MCP PNG matches clipboard ({len(png)} bytes)")
+def clipboard_change_count():
+    return subprocess.check_output(
+        ["swift", "-e", "import AppKit; print(NSPasteboard.general.changeCount)"], timeout=15
+    )
 
 
-def check_window_capture(client):
-    def clipboard_change_count():
-        return subprocess.check_output(
-            ["swift", "-e", "import AppKit; print(NSPasteboard.general.changeCount)"], timeout=15
-        )
-
+def check_capture(client, request_id, target):
     before = clipboard_change_count()
-    result = request(client, 30, "tools/call", name="capture", arguments={"target": "focused_window"})
+    result = request(client, request_id, "tools/call", name="capture", arguments={"target": target})
     assert not result.get("isError"), result
-    assert clipboard_change_count() == before, "Clipboard changed during window capture"
+    assert clipboard_change_count() == before, f"{target}: clipboard changed during capture"
     image, = (item for item in result["content"] if item["type"] == "image")
     assert image["mimeType"] == "image/png"
     png = base64.b64decode(image["data"], validate=True)
-    assert png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) <= 11 * 1024 * 1024
+    assert png.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") and 24 <= len(png) <= 11 * 1024 * 1024
     metadata = result["structuredContent"]
-    assert metadata["capture_id"]
+    assert metadata["capture_id"] and metadata["width"] > 0 and metadata["height"] > 0
     assert struct.unpack_from(">II", png, 16) == (metadata["width"], metadata["height"])
-    print("Focused-window PNG, dimensions, and unchanged clipboard verified")
+    print(f"{target}: PNG, dimensions, capture ID, and unchanged clipboard verified")
+
+
+def check_capture_denied(client, request_id, target):
+    denied = request(client, request_id, "tools/call", name="capture", arguments={"target": target})
+    assert denied.get("isError") and "permission denied" in denied["content"][0]["text"], denied
+    print(f"{target}: permission error verified")
 
 
 def check_mcp(mcp, env, args):
@@ -99,25 +89,25 @@ def check_mcp(mcp, env, args):
         status = result["structuredContent"]
         assert status["platform"] == "macos", status
         print("backend_status:", json.dumps(status, sort_keys=True))
+        tools = {tool["name"] for tool in request(client, 3, "tools/list")["tools"]}
+        assert tools.isdisjoint({"screenshot_screen", "screenshot_window"}), tools
         if args.expect_interaction:
-            check_interaction(client, status)
+            check_interaction(client, status, tools)
         if args.expect_desktop:
-            check_desktop(client, status)
+            check_desktop(client, status, tools)
         if args.expect_legacy_status:
             assert status == {"platform": "macos"}, status
-        if args.screenshots:
-            check_screenshot(client, 3, "screenshot_window")
-            check_screenshot(client, 4, "screenshot_screen")
+        if args.capture:
+            for request_id, target in enumerate(CAPTURE_TARGETS, 30):
+                check_capture(client, request_id, target)
         if args.capture_window:
-            check_window_capture(client)
+            check_capture(client, 30, "focused_window")
         if args.expect_denied:
-            for request_id, name in enumerate(("screenshot_window", "screenshot_screen"), 3):
-                denied = request(client, request_id, "tools/call", name=name)
-                assert denied["isError"] and "Screen & System Audio Recording" in denied["content"][0]["text"]
-                print(f"{name}: permission error verified")
+            for request_id, target in enumerate(CAPTURE_TARGETS, 30):
+                check_capture_denied(client, request_id, target)
 
 
-def check_interaction(client, status):
+def check_interaction(client, status, tools):
     capabilities = status["interaction"]
     unsupported = (
         "pointer_focused_window", "wait_focused_window", "clipboard_paste",
@@ -134,16 +124,13 @@ def check_interaction(client, status):
     pointer = screen if screen == "unsupported" or keys == "supported" else "requires_permission"
     assert capabilities["pointer_hold"] == capabilities["pointer_focused_screen"] == pointer, capabilities
 
-    tools = request(client, 10, "tools/list")["tools"]
     required = {
         "capture", "wait_for_change", "move_pointer", "click", "drag", "scroll", "press_keys",
         "type_text", "key_down", "pointer_down", "release_hold", "release_all",
-        "screenshot_screen", "screenshot_window",
     }
-    assert required <= {tool["name"] for tool in tools}, tools
+    assert required <= tools, tools
     if window == "requires_permission":
-        denied = request(client, 11, "tools/call", name="capture", arguments={"target": "focused_window"})
-        assert denied.get("isError") and "permission denied" in denied["content"][0]["text"], denied
+        check_capture_denied(client, 11, "focused_window")
     rejected = request(client, 12, "tools/call", name="move_pointer", arguments={
         "capture_id": "this-capture-id-does-not-exist", "x": 0, "y": 0,
     })
@@ -153,13 +140,12 @@ def check_interaction(client, status):
     print("Interaction tools, capability states, safe rejections, and empty release verified")
 
 
-def check_desktop(client, status):
+def check_desktop(client, status, tools):
     capabilities = status["desktop"]
     for name in ("clipboard_copy", "clipboard_read", "os_open"):
         assert capabilities[name] == "supported", capabilities
     assert capabilities["clipboard_paste"] in ("supported", "requires_permission"), capabilities
-    tools = request(client, 20, "tools/list")["tools"]
-    assert set(capabilities) <= {tool["name"] for tool in tools}, tools
+    assert set(capabilities) <= tools, tools
     for request_id, arguments in enumerate((
         {"url": "file:///etc/hosts"}, {"path": "relative"}, {"url": "https://example.com", "path": "/tmp"},
     ), 21):
@@ -175,13 +161,13 @@ def main():
     parser.add_argument("--helper", type=Path, help="override the MCP helper executable")
     parser.add_argument("--signal", choices=("INT", "TERM"), default="TERM", help="stop the standalone backend with this signal")
     contract = parser.add_mutually_exclusive_group()
-    contract.add_argument("--expect-interaction", action="store_true", help="verify the new capability and tools contract")
+    contract.add_argument("--expect-interaction", action="store_true", help="verify interaction tools and capabilities")
     contract.add_argument("--expect-legacy-status", action="store_true", help="verify legacy status without capabilities")
     parser.add_argument("--expect-desktop", action="store_true", help="verify desktop capabilities and reject invalid open targets")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--screenshots", action="store_true", help="capture and replace the clipboard")
+    mode.add_argument("--capture", action="store_true", help="verify focused-screen and focused-window capture without clipboard changes")
     mode.add_argument("--capture-window", action="store_true", help="capture the focused window and verify the clipboard stays unchanged")
-    mode.add_argument("--expect-denied", action="store_true", help="check both tools without screen capture permission")
+    mode.add_argument("--expect-denied", action="store_true", help="verify permission errors for both capture targets")
     args = parser.parse_args()
     if args.app:
         if args.backend:

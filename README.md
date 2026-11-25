@@ -71,9 +71,8 @@ and a current stable Rust toolchain.
 The recipes place package files under `target/packages/`. Install the file
 that matches your system with `pacman -U` on Arch. On Debian, pass the local
 `.deb` path to `apt install` with a `./` prefix or use an absolute path.
-Screenshot helpers are separate packages. On Debian, Spectacle is
-`kde-spectacle`. Debian 13 ships `wl-clipboard` 2.2.1; the KDE adapter requires
-2.3.0 or newer.
+For capture on KDE Plasma Wayland, install Spectacle separately. On Debian,
+the package is `kde-spectacle`.
 
 Packages include both binaries, an app menu entry and icon, and an XDG
 Autostart entry. The native backend starts at desktop login on sessions that
@@ -153,53 +152,32 @@ Use `apt install computer-use` or `pacman -S computer-use` after the package
 manager refreshes its indexes. Clients need direct access to Forgejo. The
 public Git hostname redirects to GitHub outside the homelab.
 
-## Screenshots
-
-Run the native backend from your desktop session. The screenshot tools take
-no arguments:
-
-| Tool | Capture |
-| --- | --- |
-| `screenshot_screen` | The entire focused monitor, not all monitors |
-| `screenshot_window` | The focused window |
-
-Both tools replace the desktop clipboard with the screenshot and return it
-as a PNG image in the MCP result. Both backends limit the PNG to 11 MiB.
-Only connect MCP clients you trust with the contents of your desktop.
-
-For Linux, use a Wayland session. Keep the desktop helpers on the native
-backend's `PATH`:
-
-- Niri: use Niri 25.11 or later.
-- KDE Plasma Bigscreen: use Spectacle with a KWin version that supports
-  noninteractive active-screen capture (ScreenShot2 API version 2 or later).
-  Use `wl-copy` from `wl-clipboard` 2.3.0 or later for `ext-data-control`
-  support on KWin.
-
-On Linux, each capture has an eight-second backend deadline. The backend
-deletes its temporary screenshot file. It does not clear the
-clipboard after capture. Niri can replace the clipboard even if the tool
-reports an error, such as a timeout or a PNG that exceeds the limit.
-
 ## Desktop interaction
 
-Call `backend_status` to check which interaction modes are available. The
-[interaction contract](proto/computer_use/v1/interaction.proto) is separate
-from the legacy screenshot service. Older backends still support the
-legacy tools.
+Run the native backend from your desktop session. On Linux, use Wayland.
+Call `backend_status` to check which interaction modes are available.
+Only connect MCP clients you trust with the contents of your desktop.
 
 | Tools | Use |
 | --- | --- |
-| `capture` | Get a clipboard-free PNG and a capture ID. |
+| `capture` | Get a clipboard-free PNG, its pixel dimensions, and an opaque capture ID. |
 | `move_pointer`, `click`, `drag`, `scroll` | Act at top-left-origin image pixels tied to that capture ID. |
 | `press_keys`, `type_text` | Send a named key chord or literal text. |
 | `key_down`, `pointer_down`, `release_hold`, `release_all` | Hold an input across calls and release holds owned by this MCP process. |
 | `wait_for_change` | Compare a rectangle to a baseline capture without blocking input or changing the clipboard. |
 
-On macOS, `capture` accepts `focused_screen` or `focused_window`. Window
-captures return a PNG and dimensions, but do not support pointer input or
-visual waits. On Linux, only Niri supports `capture`, and only for
-`focused_screen`.
+Use `capture` with `target` set to `focused_screen` or `focused_window`.
+Monitor capture returns only the focused monitor. PNGs are limited to 11 MiB.
+Both targets are available on macOS with Screen Recording permission.
+On KDE Plasma Wayland, both targets require compatible Spectacle and KWin
+ScreenShot2 API 2 or later in the same session. Check
+`backend_status.interaction` for availability. KDE captures and macOS window
+captures do not support capture-relative input or visual waits.
+
+On Niri, `capture` supports `focused_screen`. For `focused_window`, use a
+Niri build that exposes the Wayland toplevel image capture protocols.
+Niri 26.04 can capture the focused monitor but not the focused window.
+Niri window captures do not support capture-relative input or visual waits.
 
 Take a display baseline with `capture`, act on it, then call `wait_for_change` with
 `baseline_capture_id`, `region`, `min_changed_pct`, and an optional `timeout_ms`.

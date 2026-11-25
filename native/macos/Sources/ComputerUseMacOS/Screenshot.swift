@@ -7,29 +7,6 @@ import UniformTypeIdentifiers
 @MainActor
 enum Screenshot {
     private nonisolated static let maxPNGBytes = 11 * 1024 * 1024
-    private static var requestedPermission = false
-
-    static func capture(_ target: ComputerUse_V1_ScreenshotTarget) async throws -> Data {
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(8)
-        try checkPermission()
-        let image = try await captureImage(target)
-        let png = try encodePNG(image)
-        try Task.checkCancellation()
-        guard clock.now < deadline else {
-            throw RPCError(code: .deadlineExceeded, message: "Screen capture timed out")
-        }
-        let clipboard = NSPasteboard.general
-        let item = NSPasteboardItem()
-        guard item.setData(png, forType: .png) else {
-            throw RPCError(code: .internalError, message: "Could not prepare the screenshot for the clipboard")
-        }
-        clipboard.clearContents()
-        guard clipboard.writeObjects([item]) else {
-            throw RPCError(code: .internalError, message: "Could not copy the screenshot to the clipboard")
-        }
-        return png
-    }
 
     static func captureImage(
         _ target: ComputerUse_V1_ScreenshotTarget, displayID: CGDirectDisplayID? = nil
@@ -64,19 +41,6 @@ enum Screenshot {
         } catch {
             throw RPCError(code: .internalError, message: "Screen capture failed: \(error.localizedDescription)")
         }
-
-    }
-
-    private static func checkPermission() throws {
-        if CGPreflightScreenCaptureAccess() { return }
-        if !requestedPermission {
-            requestedPermission = true
-            if CGRequestScreenCaptureAccess() { return }
-        }
-        throw RPCError(
-            code: .permissionDenied,
-            message: "Allow Screen & System Audio Recording for the backend or its launcher in System Settings, then restart the backend"
-        )
     }
 
     private static func frontWindow() -> (id: CGWindowID, bounds: CGRect)? {

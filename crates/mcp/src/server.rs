@@ -7,15 +7,14 @@ use computer_use_protocol::v1::{
     desktop_service_client::DesktopServiceClient, os_open_request::Target,
 };
 use computer_use_protocol::{
-    MAX_CAPTURE_MESSAGE_BYTES, MAX_SCREENSHOT_BYTES, MAX_SCREENSHOT_MESSAGE_BYTES,
+    MAX_CAPTURE_MESSAGE_BYTES, MAX_SCREENSHOT_BYTES,
     v1::{
         ActionOutcome, CapabilityState, CaptureRef, CaptureRequest, ClickAction, DragAction,
         GetCapabilitiesRequest, GetCapabilitiesResponse, KeyDownAction, MovePointerAction,
         PerformActionRequest, Point, PointerButton, PointerDownAction, PressKeysAction,
-        ReleaseAllAction, ReleaseHoldAction, ScreenshotRequest, ScreenshotTarget, ScrollAction,
-        StatusRequest, TypeTextAction, WaitForChangeRequest, WaitOutcome,
-        backend_client::BackendClient, interaction_service_client::InteractionServiceClient,
-        perform_action_request::Action,
+        ReleaseAllAction, ReleaseHoldAction, ScreenshotTarget, ScrollAction, StatusRequest,
+        TypeTextAction, WaitForChangeRequest, WaitOutcome, backend_client::BackendClient,
+        interaction_service_client::InteractionServiceClient, perform_action_request::Action,
     },
 };
 use hyper_util::rt::TokioIo;
@@ -46,7 +45,7 @@ use crate::input::{
 };
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
-const SCREENSHOT_RPC_TIMEOUT: Duration = Duration::from_secs(10);
+const CAPTURE_RPC_TIMEOUT: Duration = Duration::from_secs(10);
 const ACTION_RPC_MARGIN: Duration = Duration::from_secs(10);
 const WAIT_RPC_MARGIN: Duration = Duration::from_secs(2);
 const BACKEND_UNAVAILABLE: &str = "Native backend unavailable. Open Computer Use and retry.";
@@ -98,8 +97,7 @@ impl ComputerUse {
                 async move { UnixStream::connect(socket).await.map(TokioIo::new) }
             }));
         Ok(Self {
-            backend: BackendClient::new(channel.clone())
-                .max_decoding_message_size(MAX_SCREENSHOT_MESSAGE_BYTES),
+            backend: BackendClient::new(channel.clone()),
             interaction: InteractionServiceClient::new(channel.clone())
                 .max_decoding_message_size(MAX_CAPTURE_MESSAGE_BYTES),
             desktop: DesktopServiceClient::new(channel),
@@ -264,8 +262,8 @@ impl ComputerUse {
         let mut request = Request::new(CaptureRequest {
             target: ScreenshotTarget::from(p.target) as i32,
         });
-        request.set_timeout(SCREENSHOT_RPC_TIMEOUT);
-        match tokio::time::timeout(SCREENSHOT_RPC_TIMEOUT, interaction.capture(request)).await {
+        request.set_timeout(CAPTURE_RPC_TIMEOUT);
+        match tokio::time::timeout(CAPTURE_RPC_TIMEOUT, interaction.capture(request)).await {
             Ok(Ok(response)) => {
                 let response = response.into_inner();
                 if let Some(metadata) = response.capture.and_then(capture_metadata)
@@ -558,50 +556,6 @@ impl ComputerUse {
             Ok(Err(status)) => action_rpc_error(status.code()),
             Err(_) => action_rpc_error(Code::DeadlineExceeded),
         }
-    }
-
-    #[tool(
-        description = "Capture the focused monitor as a PNG image and replace the clipboard with it.",
-        annotations(read_only_hint = false, destructive_hint = true)
-    )]
-    async fn screenshot_screen(&self) -> CallToolResult {
-        self.screenshot(ScreenshotTarget::FocusedScreen).await
-    }
-
-    #[tool(
-        description = "Capture the focused window as a PNG image and replace the clipboard with it.",
-        annotations(read_only_hint = false, destructive_hint = true)
-    )]
-    async fn screenshot_window(&self) -> CallToolResult {
-        self.screenshot(ScreenshotTarget::FocusedWindow).await
-    }
-
-    async fn screenshot(&self, target: ScreenshotTarget) -> CallToolResult {
-        let mut backend = self.backend.clone();
-        let mut request = Request::new(ScreenshotRequest {
-            target: target as i32,
-        });
-        request.set_timeout(SCREENSHOT_RPC_TIMEOUT);
-        let error =
-            match tokio::time::timeout(SCREENSHOT_RPC_TIMEOUT, backend.screenshot(request)).await {
-                Ok(Ok(response)) => {
-                    let png = response.into_inner().png;
-                    if (1..=MAX_SCREENSHOT_BYTES).contains(&png.len()) {
-                        return CallToolResult::success(vec![ContentBlock::image(
-                            STANDARD.encode(png),
-                            "image/png",
-                        )]);
-                    }
-                    "Backend returned an empty or oversized screenshot PNG".into()
-                }
-                Ok(Err(status)) if status.code() == Code::Unavailable => BACKEND_UNAVAILABLE.into(),
-                Ok(Err(status)) if status.code() == Code::Unimplemented => {
-                    "Native backend does not support screenshots; update it and restart".into()
-                }
-                Ok(Err(status)) => status.message().to_owned(),
-                Err(_) => "Native backend screenshot request timed out".into(),
-            };
-        CallToolResult::error(vec![ContentBlock::text(error)])
     }
 }
 

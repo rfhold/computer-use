@@ -4,9 +4,7 @@ pkgrel=1
 pkgdesc='Linux desktop backend and stdio MCP server for Computer Use'
 arch=("${COMPUTER_USE_ARCH:?run packaging/package.sh arch}")
 depends=('glibc' 'libgcc' 'glib2' 'gtk3')
-optdepends=('niri: screenshots on Niri'
-            'spectacle: screenshots on KDE Plasma'
-            'wl-clipboard: copy KDE Plasma screenshots to the clipboard')
+optdepends=('spectacle: clipboard-free capture on KDE Plasma Wayland')
 options=('!buildflags' '!debug')
 backup=('etc/xdg/autostart/computer-use.desktop')
 

@@ -9,7 +9,7 @@ mod tray;
 use computer_use_native::{NativeBackend, NativeDesktop, NativeInteraction};
 #[cfg(target_os = "linux")]
 use computer_use_protocol::{
-    MAX_CAPTURE_MESSAGE_BYTES, MAX_SCREENSHOT_MESSAGE_BYTES, local_socket_path,
+    MAX_CAPTURE_MESSAGE_BYTES, local_socket_path,
     v1::{
         backend_server::BackendServer, desktop_service_server::DesktopServiceServer,
         interaction_service_server::InteractionServiceServer,
@@ -39,10 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let interaction = NativeInteraction::new().await;
     let desktop = NativeDesktop::new(&interaction);
     let server = Server::builder()
-        .add_service(
-            BackendServer::new(NativeBackend)
-                .max_encoding_message_size(MAX_SCREENSHOT_MESSAGE_BYTES),
-        )
+        .add_service(BackendServer::new(NativeBackend))
         .add_service(DesktopServiceServer::new(desktop))
         .add_service(
             InteractionServiceServer::new(interaction.clone())

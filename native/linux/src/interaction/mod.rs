@@ -5,11 +5,12 @@ mod desktop;
 mod input;
 mod keymap;
 mod wayland;
+mod window;
 
 use std::{sync::Arc, time::Duration};
 
 use computer_use_protocol::v1::{
-    CapabilityState, CaptureRequest, CaptureResponse, GetCapabilitiesRequest,
+    CapabilityState, CaptureRef, CaptureRequest, CaptureResponse, GetCapabilitiesRequest,
     GetCapabilitiesResponse, PerformActionRequest, PerformActionResponse, ScreenshotTarget,
     WaitForChangeRequest, WaitForChangeResponse, WaitOutcome,
     interaction_service_server::InteractionService,
@@ -20,11 +21,13 @@ use tokio::{
 };
 use tonic::{Code, Request, Response, Status};
 
+use crate::screenshot::spectacle::{self, Spectacle};
+
 use self::{
-    capture::{Cache, Region, sample},
+    capture::{Cache, Region, new_id, sample},
     command::{Command, timeout},
     input::Input,
-    wayland::Session,
+    wayland::{PLATFORM_TIMEOUT, Session, disconnected},
 };
 
 pub use desktop::NativeDesktop;
@@ -37,6 +40,8 @@ const MAX_OBSERVERS: usize = 4;
 pub struct NativeInteraction {
     session: Result<Arc<Session>, Status>,
     desktop: Result<Arc<Desktop>, Status>,
+    kde_observers: Option<Arc<Semaphore>>,
+    kde_probes: Arc<Semaphore>,
 }
 
 struct Desktop {
@@ -44,10 +49,13 @@ struct Desktop {
     input: Arc<Input>,
     cache: Cache,
     observers: Arc<Semaphore>,
+    window_probes: Semaphore,
 }
 
 impl NativeInteraction {
     pub async fn new() -> Self {
+        let kde_observers =
+            spectacle::session_candidate().then(|| Arc::new(Semaphore::new(MAX_OBSERVERS)));
         // The generic desktop must keep the same connection even if Niri IPC
         // fails verification; an inherited WAYLAND_SOCKET is single-use.
         let session = Session::open().await.map(Arc::new);
@@ -58,9 +66,15 @@ impl NativeInteraction {
                 session,
                 cache: Cache::default(),
                 observers: Arc::new(Semaphore::new(MAX_OBSERVERS)),
+                window_probes: Semaphore::new(MAX_OBSERVERS),
             }))
         });
-        Self { session, desktop }
+        Self {
+            session,
+            desktop,
+            kde_observers,
+            kde_probes: Arc::new(Semaphore::new(MAX_OBSERVERS)),
+        }
     }
 
     pub async fn shutdown(&self) {
@@ -72,6 +86,54 @@ impl NativeInteraction {
     fn desktop(&self) -> Result<&Desktop, Status> {
         self.desktop.as_deref().map_err(Clone::clone)
     }
+
+    async fn capture_kde(
+        &self,
+        observers: &Arc<Semaphore>,
+        target: ScreenshotTarget,
+    ) -> Result<Response<CaptureResponse>, Status> {
+        let deadline = Instant::now() + CAPTURE_TIMEOUT;
+        let session = self.session.as_deref().map_err(Clone::clone)?;
+        let pid = session.peer_pid().ok_or_else(disconnected)?;
+        let permit = observers
+            .clone()
+            .try_acquire_owned()
+            .map(Arc::new)
+            .map_err(|_| Status::resource_exhausted("Too many concurrent visual observations"))?;
+        let capture = async {
+            let helper = self.probe_kde(pid, deadline.min(Instant::now() + PLATFORM_TIMEOUT))
+                .await
+                .ok_or_else(|| {
+                    Status::unimplemented(
+                        "KDE capture requires supported Spectacle and KWin screenshot APIs in this Wayland session",
+                    )
+                })?;
+            helper.capture(target, deadline, permit).await
+        };
+        let (png, width, height) = tokio::select! {
+            _ = session.until_lost() => return Err(disconnected()),
+            result = capture => result?,
+        };
+        if !session.available() {
+            return Err(disconnected());
+        }
+        Ok(Response::new(CaptureResponse {
+            capture: Some(CaptureRef {
+                capture_id: format!("kde-{}", new_id()?),
+                width,
+                height,
+            }),
+            png,
+        }))
+    }
+
+    async fn probe_kde(&self, pid: u32, deadline: Instant) -> Option<Spectacle> {
+        let _probe = timeout_at(deadline, self.kde_probes.acquire())
+            .await
+            .ok()?
+            .ok()?;
+        Spectacle::probe(pid, deadline).await
+    }
 }
 
 impl Desktop {
@@ -82,6 +144,14 @@ impl Desktop {
             .map(Arc::new)
             .map_err(|_| Status::resource_exhausted("Too many concurrent visual observations"))
     }
+
+    async fn window_supported(&self) -> bool {
+        let deadline = Instant::now() + PLATFORM_TIMEOUT;
+        let Ok(Ok(_permit)) = timeout_at(deadline, self.window_probes.acquire()).await else {
+            return false;
+        };
+        window::supported(&self.session, deadline).await
+    }
 }
 
 #[tonic::async_trait]
@@ -90,8 +160,9 @@ impl InteractionService for NativeInteraction {
         &self,
         _: Request<GetCapabilitiesRequest>,
     ) -> Result<Response<GetCapabilitiesResponse>, Status> {
-        let (capture, pointer, keyboard, paste) = if let Ok(desktop) = self.desktop() {
+        let (capture, window, pointer, keyboard, paste) = if let Ok(desktop) = self.desktop() {
             let clipboard = desktop.input.clipboard.supported().await;
+            let window = desktop.window_supported().await;
             let globals = desktop.session.globals.lock().unwrap();
             let live = desktop.session.available();
             let capture = live && globals.captures();
@@ -99,17 +170,29 @@ impl InteractionService for NativeInteraction {
             let keyboard = live && seat && globals.keyboard.is_some();
             (
                 capture,
+                live && window && globals.captures_windows(),
                 capture && seat && globals.pointer.is_some(),
                 keyboard,
                 keyboard && clipboard,
             )
         } else {
-            (false, false, false, false)
+            (false, false, false, false, false)
+        };
+        let kde_capture = if self.kde_observers.is_some()
+            && let Ok(session) = self.session.as_deref()
+            && let Some(pid) = session.peer_pid()
+        {
+            self.probe_kde(pid, Instant::now() + PLATFORM_TIMEOUT)
+                .await
+                .is_some()
+                && session.available()
+        } else {
+            false
         };
         let capability = |supported| if supported { CapabilityState::Supported } else { CapabilityState::Unsupported } as i32;
         Ok(Response::new(GetCapabilitiesResponse {
-            capture_focused_screen: capability(capture),
-            capture_focused_window: capability(false),
+            capture_focused_screen: capability(capture || kde_capture),
+            capture_focused_window: capability(window || kde_capture),
             pointer_focused_screen: capability(pointer),
             pointer_focused_window: capability(false),
             press_keys: capability(keyboard),
@@ -126,23 +209,33 @@ impl InteractionService for NativeInteraction {
         &self,
         request: Request<CaptureRequest>,
     ) -> Result<Response<CaptureResponse>, Status> {
-        match request.into_inner().target() {
-            ScreenshotTarget::FocusedScreen => {}
-            ScreenshotTarget::FocusedWindow => {
-                return Err(Status::unimplemented(
-                    "Niri interaction does not support window captures",
-                ));
-            }
-            ScreenshotTarget::Unspecified => {
+        let target = request.into_inner().target();
+        match (target, &self.kde_observers) {
+            (ScreenshotTarget::Unspecified, _) => {
                 return Err(Status::invalid_argument(
                     "Expected a focused display or window",
                 ));
             }
+            (_, Some(observers)) => return self.capture_kde(observers, target).await,
+            (ScreenshotTarget::FocusedWindow, None) if self.desktop.is_err() => {
+                return Err(Status::unimplemented(
+                    "Focused window capture is not supported in this Linux desktop session",
+                ));
+            }
+            _ => {}
         }
         let deadline = Instant::now() + CAPTURE_TIMEOUT;
         let timed_out =
             || Status::deadline_exceeded("Niri capture did not finish before the deadline");
         let desktop = self.desktop()?;
+        if target == ScreenshotTarget::FocusedWindow {
+            let (capture, png) =
+                window::capture(&desktop.session, deadline, desktop.observer()?).await?;
+            return Ok(Response::new(CaptureResponse {
+                capture: Some(capture),
+                png,
+            }));
+        }
         if !desktop.session.globals.lock().unwrap().captures() {
             return Err(capture::unsupported());
         }

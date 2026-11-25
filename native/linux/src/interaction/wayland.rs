@@ -11,13 +11,13 @@ use rustix::net::{Shutdown, UCred, shutdown, sockopt::socket_peercred};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader, unix::AsyncFd},
     net::UnixStream,
-    sync::{Notify, oneshot, watch},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot, watch},
     task::JoinHandle,
     time::{Instant, timeout_at},
 };
 use tonic::Status;
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
+    Connection, Dispatch, EventQueue, QueueHandle, WEnum,
     backend::WaylandError,
     delegate_noop,
     protocol::{wl_buffer, wl_callback, wl_output, wl_registry, wl_seat, wl_shm, wl_shm_pool},
@@ -33,11 +33,14 @@ use wayland_protocols_wlr::{
     virtual_pointer::v1::client::{zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1},
 };
 
+use super::window::WindowGlobals;
+
 pub(super) type ShellOutput = wl_output::WlOutput;
 pub(super) type Pointer = zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
 pub(super) type Keyboard = zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
 
 pub(super) const PLATFORM_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_PENDING_SYNCS: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Target {
@@ -117,15 +120,23 @@ pub(super) struct Globals {
     )>,
     pub clipboard: Option<(u32, zwlr_data_control_manager_v1::ZwlrDataControlManagerV1)>,
     pub ext_clipboard: Option<(u32, ext_data_control_manager_v1::ExtDataControlManagerV1)>,
+    pub window: WindowGlobals,
 }
 
 impl Globals {
     pub fn captures(&self) -> bool {
         self.capture.is_some() && self.shm.is_some() && self.xdg.is_some()
     }
+
+    pub fn captures_windows(&self) -> bool {
+        self.shm.is_some() && self.window.available()
+    }
 }
 
-pub(super) struct Events(Arc<Mutex<Globals>>);
+pub(super) struct Events {
+    pub globals: Arc<Mutex<Globals>>,
+    niri_verified: bool,
+}
 
 pub(super) struct Session {
     conn: Connection,
@@ -133,6 +144,7 @@ pub(super) struct Session {
     pub queue: QueueHandle<Events>,
     pub globals: Arc<Mutex<Globals>>,
     pub wake: Arc<Notify>,
+    sync_slots: Arc<Semaphore>,
     lost: watch::Receiver<bool>,
     task: JoinHandle<()>,
 }
@@ -179,7 +191,10 @@ impl Session {
             conn.clone(),
             fd,
             events,
-            Events(globals.clone()),
+            Events {
+                globals: globals.clone(),
+                niri_verified: niri.is_ok(),
+            },
             wake.clone(),
             report_lost,
         ));
@@ -189,6 +204,7 @@ impl Session {
             queue,
             globals,
             wake,
+            sync_slots: Arc::new(Semaphore::new(MAX_PENDING_SYNCS)),
             lost,
             task,
         };
@@ -202,12 +218,21 @@ impl Session {
         !*self.lost.borrow()
     }
 
+    pub fn peer_pid(&self) -> Option<u32> {
+        if !self.available() {
+            return None;
+        }
+        let peer = socket_peercred(&self.conn).ok()?;
+        peer.pid.as_raw_pid().try_into().ok()
+    }
+
     pub async fn until_lost(&self) {
         let mut lost = self.lost.clone();
         let _ = lost.wait_for(|lost| *lost).await;
     }
 
     pub fn disconnect(&self) {
+        self.sync_slots.close();
         let _ = shutdown(&self.conn, Shutdown::Both);
         self.task.abort();
     }
@@ -216,20 +241,28 @@ impl Session {
         if !self.available() {
             return Err(disconnected());
         }
-        let (send, received) = oneshot::channel();
-        let callback = self
-            .conn
-            .display()
-            .sync(&self.queue, Mutex::new(Some(send)));
-        if !callback.is_alive() {
-            return Err(disconnected());
+        self.wake.notify_one();
+        let slot = tokio::select! {
+            _ = self.until_lost() => return Err(disconnected()),
+            slot = timeout_at(deadline, self.sync_slots.clone().acquire_owned()) => {
+                slot.map_err(|_| sync_timeout())?.map_err(|_| disconnected())?
+            }
+        };
+        if Instant::now() >= deadline {
+            return Err(sync_timeout());
         }
+        let (send, received) = oneshot::channel();
+        // A cancelled waiter cannot destroy a wl_callback. Keep its slot in the
+        // event data so only the acknowledgement can make room for more syncs.
+        self.conn
+            .display()
+            .sync(&self.queue, SyncCallback(Mutex::new(Some((send, slot)))));
         self.wake.notify_one();
         tokio::select! {
             result = timeout_at(deadline, received) => match result {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(_)) => Err(disconnected()),
-                Err(_) => Err(Status::deadline_exceeded("The compositor did not acknowledge Wayland requests in time")),
+                Err(_) => Err(sync_timeout()),
             },
             _ = self.until_lost() => Err(disconnected()),
         }
@@ -248,31 +281,7 @@ impl Session {
     }
 
     pub async fn focused_output(&self) -> Result<Target, Status> {
-        let (path, peer) = self.niri.as_ref().map_err(Clone::clone)?;
-        let mut stream = UnixStream::connect(path)
-            .await
-            .map_err(|_| disconnected())?;
-        if socket_peercred(&stream).ok().as_ref() != Some(peer) {
-            return Err(disconnected());
-        }
-        stream
-            .write_all(b"\"FocusedOutput\"\n")
-            .await
-            .map_err(|_| disconnected())?;
-        let mut bytes = Vec::new();
-        let mut stream = BufReader::new(stream);
-        // Niri writes one reply and may keep the connection open.
-        use tokio::io::AsyncBufReadExt;
-        (&mut stream)
-            .take(256 * 1024)
-            .read_until(b'\n', &mut bytes)
-            .await
-            .map_err(|_| disconnected())?;
-        if bytes.last() != Some(&b'\n') {
-            return Err(disconnected());
-        }
-        let reply: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|_| disconnected())?;
+        let reply = self.niri_request(b"\"FocusedOutput\"\n").await?;
         let info = &reply["Ok"]["FocusedOutput"];
         let name = info["name"].as_str().ok_or_else(target_lost)?;
         self.sync(Instant::now() + PLATFORM_TIMEOUT).await?;
@@ -287,6 +296,53 @@ impl Session {
             return Err(target_lost());
         }
         Ok(output)
+    }
+
+    pub async fn focused_window_id(&self) -> Result<Option<String>, Status> {
+        let reply = self.niri_request(b"\"FocusedWindow\"\n").await?;
+        focused_window_id(&reply)
+    }
+
+    async fn niri_request(&self, request: &[u8]) -> Result<serde_json::Value, Status> {
+        let (path, peer) = self.niri.as_ref().map_err(Clone::clone)?;
+        let mut stream = UnixStream::connect(path)
+            .await
+            .map_err(|_| disconnected())?;
+        if socket_peercred(&stream).ok().as_ref() != Some(peer) {
+            return Err(disconnected());
+        }
+        stream
+            .write_all(request)
+            .await
+            .map_err(|_| disconnected())?;
+        let mut bytes = Vec::new();
+        let mut stream = BufReader::new(stream);
+        // Niri writes one reply and may keep the connection open.
+        use tokio::io::AsyncBufReadExt;
+        (&mut stream)
+            .take(256 * 1024)
+            .read_until(b'\n', &mut bytes)
+            .await
+            .map_err(|_| disconnected())?;
+        if bytes.last() != Some(&b'\n') {
+            return Err(disconnected());
+        }
+        serde_json::from_slice(&bytes).map_err(|_| disconnected())
+    }
+}
+
+fn sync_timeout() -> Status {
+    Status::deadline_exceeded("The compositor did not acknowledge Wayland requests in time")
+}
+
+fn focused_window_id(reply: &serde_json::Value) -> Result<Option<String>, Status> {
+    match reply["Ok"].get("FocusedWindow") {
+        Some(serde_json::Value::Null) => Ok(None),
+        Some(window) => window["id"]
+            .as_u64()
+            .map(|id| Some(id.to_string()))
+            .ok_or_else(disconnected),
+        None => Err(disconnected()),
     }
 }
 
@@ -331,8 +387,36 @@ fn session_unavailable() -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use tokio::net::UnixListener;
     use tonic::Code;
+
+    #[test]
+    fn focused_window_ipc_uses_only_the_exact_unsigned_id() {
+        assert_eq!(
+            focused_window_id(&json!({"Ok": {"FocusedWindow": {
+                "id": u64::MAX, "title": "1", "app_id": "1"
+            }}}))
+            .unwrap()
+            .as_deref(),
+            Some("18446744073709551615")
+        );
+        assert_eq!(
+            focused_window_id(&json!({"Ok": {"FocusedWindow": null}})).unwrap(),
+            None
+        );
+        for invalid in [
+            json!({"Ok": {"FocusedOutput": {"id": 1}}}),
+            json!({"Ok": {"FocusedWindow": {"id": "1", "title": "1"}}}),
+            json!({"Ok": {"FocusedWindow": {"id": -1}}}),
+            json!({"Err": "no reply"}),
+        ] {
+            assert_eq!(
+                focused_window_id(&invalid).unwrap_err().code(),
+                Code::Unavailable
+            );
+        }
+    }
 
     #[tokio::test]
     async fn niri_identity_requires_a_live_ipc_peer_matching_wayland() {
@@ -372,6 +456,93 @@ mod tests {
                 .unwrap(),
             (path, actual)
         );
+    }
+
+    #[tokio::test]
+    async fn abandoned_syncs_hold_slots_until_their_own_callbacks_arrive() {
+        // Fake Wayland peer: only wl_display requests with one new_id, plus
+        // wl_callback.done and wl_display.delete_id replies.
+        async fn request(peer: &mut UnixStream, opcode: u32) -> u32 {
+            let mut request = [0; 12];
+            peer.read_exact(&mut request).await.unwrap();
+            let word = |offset| u32::from_ne_bytes(request[offset..offset + 4].try_into().unwrap());
+            assert_eq!(word(0), 1);
+            assert_eq!(word(4), (12 << 16) | opcode);
+            word(8)
+        }
+        async fn done(peer: &mut UnixStream, id: u32) {
+            let event = [id, 12 << 16, 0, 1, (12 << 16) | 1, id]
+                .into_iter()
+                .flat_map(u32::to_ne_bytes)
+                .collect::<Vec<_>>();
+            peer.write_all(&event).await.unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        timeout_at(deadline, async {
+            let (client, peer) = std::os::unix::net::UnixStream::pair().unwrap();
+            peer.set_nonblocking(true).unwrap();
+            let conn = Connection::from_socket(client).unwrap();
+            let mut peer = UnixStream::from_std(peer).unwrap();
+            let (session, ()) = tokio::join!(Session::connect(conn, Err(disconnected())), async {
+                request(&mut peer, 1).await;
+                for _ in 0..2 {
+                    let id = request(&mut peer, 0).await;
+                    done(&mut peer, id).await;
+                }
+            });
+            let session = session.unwrap();
+            let mut ids = Vec::new();
+            for _ in 0..MAX_PENDING_SYNCS {
+                tokio::select! {
+                    result = session.sync(deadline) => panic!("unexpected sync result: {result:?}"),
+                    id = request(&mut peer, 0) => ids.push(id),
+                }
+            }
+            let short = || Instant::now() + Duration::from_millis(50);
+            assert_eq!(
+                session.sync(short()).await.unwrap_err().code(),
+                Code::DeadlineExceeded
+            );
+            assert_eq!(
+                peer.try_read(&mut [0]).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+
+            done(&mut peer, ids[0]).await;
+            let (result, newest) = tokio::join!(
+                session.sync(Instant::now() + Duration::from_millis(250)),
+                async {
+                    let newest = request(&mut peer, 0).await;
+                    done(&mut peer, ids[1]).await;
+                    newest
+                }
+            );
+            assert_eq!(result.unwrap_err().code(), Code::DeadlineExceeded);
+
+            let last = tokio::select! {
+                result = session.sync(deadline) => panic!("unexpected sync result: {result:?}"),
+                id = request(&mut peer, 0) => id,
+            };
+            assert_eq!(
+                session.sync(short()).await.unwrap_err().code(),
+                Code::DeadlineExceeded
+            );
+            assert_eq!(
+                peer.try_read(&mut [0]).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+
+            for id in ids.into_iter().skip(2).chain([newest, last]) {
+                done(&mut peer, id).await;
+            }
+            let (result, ()) = tokio::join!(session.sync(deadline), async {
+                let id = request(&mut peer, 0).await;
+                done(&mut peer, id).await;
+            });
+            result.unwrap();
+        })
+        .await
+        .unwrap();
     }
 }
 
@@ -423,7 +594,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Events {
         _: &Connection,
         queue: &QueueHandle<Self>,
     ) {
-        let mut globals = state.0.lock().unwrap();
+        let mut globals = state.globals.lock().unwrap();
         match event {
             wl_registry::Event::Global {
                 name,
@@ -477,6 +648,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Events {
                 "ext_data_control_manager_v1" if globals.ext_clipboard.is_none() => {
                     globals.ext_clipboard = Some((name, registry.bind(name, 1, queue, ())))
                 }
+                _ if state.niri_verified => globals.window.bind(registry, queue, name, &interface),
                 _ => {}
             },
             wl_registry::Event::GlobalRemove { name } => {
@@ -491,6 +663,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Events {
                         *entry = None;
                     }
                 }
+                let shm_removed = globals.shm.as_ref().is_some_and(|(id, _)| *id == name);
+                globals.window.remove(name, shm_removed);
                 remove(&mut globals.shm, name);
                 remove(&mut globals.seat, name);
                 remove(&mut globals.capture, name);
@@ -511,6 +685,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Events {
             }
             _ => {}
         }
+        if state.niri_verified {
+            let shm = globals.shm.is_some();
+            globals.window.bind_list(registry, queue, shm);
+        }
     }
 }
 
@@ -523,7 +701,7 @@ impl Dispatch<wl_output::WlOutput, u32> for Events {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let mut globals = state.0.lock().unwrap();
+        let mut globals = state.globals.lock().unwrap();
         let Some(output) = globals.outputs.get_mut(name) else {
             return;
         };
@@ -557,7 +735,7 @@ impl Dispatch<zxdg_output_v1::ZxdgOutputV1, u32> for Events {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let mut globals = state.0.lock().unwrap();
+        let mut globals = state.globals.lock().unwrap();
         let Some(output) = globals.outputs.get_mut(name) else {
             return;
         };
@@ -574,16 +752,19 @@ impl Dispatch<zxdg_output_v1::ZxdgOutputV1, u32> for Events {
     }
 }
 
-impl Dispatch<wl_callback::WlCallback, Mutex<Option<oneshot::Sender<()>>>> for Events {
+struct SyncCallback(Mutex<Option<(oneshot::Sender<()>, OwnedSemaphorePermit)>>);
+
+impl Dispatch<wl_callback::WlCallback, SyncCallback> for Events {
     fn event(
         _: &mut Self,
         _: &wl_callback::WlCallback,
         _: wl_callback::Event,
-        send: &Mutex<Option<oneshot::Sender<()>>>,
+        data: &SyncCallback,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let Some(send) = send.lock().unwrap().take() {
+        if let Some((send, slot)) = data.0.lock().unwrap().take() {
+            drop(slot);
             let _ = send.send(());
         }
     }

@@ -99,7 +99,8 @@ pub(super) async fn sample(
                     drop(frame);
                     return tokio::task::spawn_blocking(move || {
                         let _permit = permit;
-                        spec.into_rgb(file, inverted, target)
+                        let rgb = spec.into_rgb(file, inverted)?;
+                        Ok(Image { target, rgb })
                     })
                     .await
                     .map_err(|_| Status::internal("Could not read Niri capture"))?;
@@ -134,7 +135,7 @@ impl Drop for Frame {
     }
 }
 
-struct BufferSpec {
+pub(super) struct BufferSpec {
     format: wl_shm::Format,
     width: u32,
     height: u32,
@@ -151,22 +152,51 @@ impl BufferSpec {
         if (self.width, self.height) != (target.width, target.height) {
             return Err(target_lost());
         }
+        self.allocate_shm(session, shm)
+    }
+
+    pub fn packed(width: u32, height: u32, format: wl_shm::Format) -> Result<Self, Status> {
+        if width == 0 || height == 0 {
+            return Err(Status::unavailable(
+                "Invalid Niri window capture dimensions",
+            ));
+        }
+        let spec = Self {
+            format,
+            width,
+            height,
+            stride: width.checked_mul(4).ok_or_else(shm_limit)?,
+        };
+        spec.shm_size()?;
+        Ok(spec)
+    }
+
+    fn shm_size(&self) -> Result<u64, Status> {
         if !matches!(
             self.format,
             wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888
-        ) || self
-            .width
-            .checked_mul(4)
-            .is_none_or(|row| self.stride < row)
+        ) || self.width == 0
+            || self.height == 0
+            || self
+                .width
+                .checked_mul(4)
+                .is_none_or(|row| self.stride < row)
         {
             return Err(unsupported());
         }
         let size = u64::from(self.stride) * u64::from(self.height);
         if size > MAX_SHM_BYTES as u64 {
-            return Err(Status::resource_exhausted(
-                "Niri capture exceeds the shared-memory limit",
-            ));
+            return Err(shm_limit());
         }
+        Ok(size)
+    }
+
+    pub fn allocate_shm(
+        &self,
+        session: &Session,
+        shm: &wl_shm::WlShm,
+    ) -> Result<(wl_buffer::WlBuffer, File), Status> {
+        let size = self.shm_size()?;
         let io_error = || Status::internal("Could not allocate shared memory for Niri capture");
         let fd =
             memfd_create("computer-use-capture", MemfdFlags::CLOEXEC).map_err(|_| io_error())?;
@@ -186,7 +216,7 @@ impl BufferSpec {
         Ok((buffer, file))
     }
 
-    fn into_rgb(self, file: File, inverted: bool, target: Target) -> Result<Image, Status> {
+    fn into_rgb(self, file: File, inverted: bool) -> Result<Vec<u8>, Status> {
         let mut row = vec![0; self.width as usize * 4];
         let mut rgb = Vec::with_capacity(self.width as usize * self.height as usize * 3);
         for y in 0..self.height {
@@ -194,12 +224,21 @@ impl BufferSpec {
             file.read_exact_at(&mut row, u64::from(self.stride) * u64::from(source_y))
                 .map_err(|_| Status::internal("Could not read shared memory for Niri capture"))?;
             for &pixel in row.as_chunks::<4>().0 {
-                let color = u32::from_ne_bytes(pixel);
+                let color = u32::from_le_bytes(pixel);
                 rgb.extend_from_slice(&[(color >> 16) as u8, (color >> 8) as u8, color as u8]);
             }
         }
-        Ok(Image { target, rgb })
+        Ok(rgb)
     }
+
+    pub fn into_png(self, file: File) -> Result<Vec<u8>, Status> {
+        let (width, height) = (self.width, self.height);
+        encode_png(width, height, &self.into_rgb(file, false)?)
+    }
+}
+
+fn shm_limit() -> Status {
+    Status::resource_exhausted("Niri capture exceeds the shared-memory limit")
 }
 
 type FrameSender = mpsc::UnboundedSender<screencopy::Event>;
@@ -225,23 +264,7 @@ pub(super) fn unsupported() -> Status {
 
 impl Image {
     pub fn png(&self) -> Result<Vec<u8>, Status> {
-        let mut output = PngBuffer::default();
-        let mut encoder = png::Encoder::new(&mut output, self.target.width, self.target.height);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fast);
-        let result = (|| {
-            let mut writer = encoder.write_header()?;
-            writer.write_image_data(&self.rgb)?;
-            writer.finish()
-        })();
-        if output.overflow {
-            return Err(Status::resource_exhausted(
-                "Niri capture PNG exceeds the transport limit",
-            ));
-        }
-        result.map_err(|_| Status::internal("Could not encode the Niri capture as PNG"))?;
-        Ok(output.bytes)
+        encode_png(self.target.width, self.target.height, &self.rgb)
     }
 
     pub fn changed_pct(&self, sample: &Self, region: Region) -> f64 {
@@ -260,6 +283,26 @@ impl Image {
         }
         changed as f64 * 100. / (region.width * region.height) as f64
     }
+}
+
+fn encode_png(width: u32, height: u32, rgb: &[u8]) -> Result<Vec<u8>, Status> {
+    let mut output = PngBuffer::default();
+    let mut encoder = png::Encoder::new(&mut output, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    let result = (|| {
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(rgb)?;
+        writer.finish()
+    })();
+    if output.overflow {
+        return Err(Status::resource_exhausted(
+            "Niri capture PNG exceeds the transport limit",
+        ));
+    }
+    result.map_err(|_| Status::internal("Could not encode the Niri capture as PNG"))?;
+    Ok(output.bytes)
 }
 
 #[derive(Default)]
@@ -435,6 +478,38 @@ mod tests {
         later.rgb[12] = 1;
         assert_eq!(baseline.changed_pct(&later, region), 50.);
         assert_eq!(current.changed_pct(&later, region), 25.);
+    }
+
+    #[test]
+    fn packed_window_layout_bounds_dimensions_and_converts_pixels_to_rgb() {
+        use tonic::Code;
+        use wl_shm::Format;
+
+        for (width, height) in [(u32::MAX, 1), (4097, 4096), (1, u32::MAX)] {
+            assert_eq!(
+                BufferSpec::packed(width, height, Format::Argb8888)
+                    .err()
+                    .unwrap()
+                    .code(),
+                Code::ResourceExhausted
+            );
+        }
+        for (width, height, format) in [
+            (1, 0, Format::Argb8888),
+            (0, 1, Format::Xrgb8888),
+            (1, 1, Format::Rgb565),
+        ] {
+            assert!(BufferSpec::packed(width, height, format).is_err());
+        }
+        let spec = BufferSpec::packed(1, 2, Format::Argb8888).unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        for pixel in [0xffef_247au32, 0xff01_0266] {
+            file.write_all(&pixel.to_le_bytes()).unwrap();
+        }
+        assert_eq!(
+            spec.into_rgb(file, false).unwrap(),
+            [0xef, 0x24, 0x7a, 0x01, 0x02, 0x66]
+        );
     }
 
     #[test]

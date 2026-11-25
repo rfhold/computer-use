@@ -75,25 +75,24 @@ version can have a different checksum, so use the exact ZIP you publish.
 
 ## Screen capture
 
-The first capture request asks macOS for screen capture permission if it lacks
-access. If the request fails, open **System Settings > Privacy & Security >
-Screen & System Audio Recording**. Allow the backend or the launcher that
-macOS lists. Restart the backend and retry. Accessibility permission is not
-required.
+`capture` requires **Screen & System Audio Recording** permission, not
+Accessibility permission. The tool does not prompt for permission. If macOS
+denies access, open **System Settings > Privacy & Security > Screen & System
+Audio Recording**. If Computer Use does not appear, click **+** and select
+`Computer Use.app`. For a standalone backend, allow the launcher that macOS
+lists. Restart the backend before you retry.
 
-`screenshot_window` uses the frontmost on-screen, normal-layer window of the
-active app as the focused window. If the app has no such capturable window,
-the tool returns an error. `screenshot_screen` selects the display that
-contains the largest part of that window. If there is no window or no
-overlap, it selects the primary display.
+`{"target":"focused_window"}` selects the frontmost on-screen, normal-layer
+window of the active app. If the app has no such window that macOS can
+capture, the tool returns an error. `{"target":"focused_screen"}` selects
+the display that contains the largest part of that window. If there is no
+window or no overlap, the tool selects the primary display.
 
-Both tools use ScreenCaptureKit and copy the same PNG bytes they return to
-the general pasteboard. They do not write temporary image files. A capture
-that finishes after eight seconds does not replace the pasteboard.
+`capture` uses ScreenCaptureKit and returns a PNG, its dimensions, and a
+capture ID. It does not change the clipboard or write a temporary image file.
 
 ## Desktop interaction
 
-The new tools use the same local app and helper as the legacy screenshots.
 Call `backend_status` to check the `interaction` capabilities after launch.
 
 | Tools | macOS permission |
@@ -106,14 +105,9 @@ If `backend_status` reports `requires_permission` for input, choose
 **Enable Desktop Input…** from the Computer Use menu. Allow Computer Use
 in **System Settings > Privacy & Security > Accessibility**. Restart the
 app if macOS requests it. RPCs do not prompt for Accessibility permission.
-For screen capture, check **Screen & System Audio Recording** in the same
-settings area. The legacy screenshot tools keep their first-use prompt.
 
-`capture` and `wait_for_change` never change the pasteboard. Use
-`{"target":"focused_window"}` to capture the frontmost window as a PNG.
-Window capture requires screen capture permission, not Accessibility
-permission. Its capture ID does not support pointer input or visual waits.
-The legacy window screenshot still works and replaces the pasteboard.
+`wait_for_change` does not change the clipboard. A `focused_window` capture
+ID does not support pointer input or visual waits.
 
 A `focused_screen` capture ID refers to one display and its top-left image
 pixels. Take a fresh capture if the display layout changes or an ID expires.
@@ -156,7 +150,7 @@ these tools omits the `desktop` section.
 
 Clipboard text operations accept up to 65,536 UTF-8 bytes. The separate
 `interaction.clipboard_paste` capability refers to a `type_text` fallback,
-which macOS does not use. The legacy screenshot tools still copy PNGs.
+which macOS does not use.
 
 ## Verify
 
@@ -171,22 +165,20 @@ python3 native/macos/smoke.py --expect-interaction
 ```
 
 If screen capture permission is absent, pass `--expect-denied` to check
-the permission error from both tools. After you grant access, focus a normal
-window and run the capture checks:
+the permission error for both capture targets on a host that supports display
+capture. After you grant access, focus a normal window. Run the capture checks:
 
 ```sh
-python3 native/macos/smoke.py --screenshots
+python3 native/macos/smoke.py --capture
 ```
 
-The capture checks replace the pasteboard. They compare its PNG bytes to
-the MCP result without saving or printing an image.
+The capture checks verify both PNGs, their dimensions, and their capture IDs.
+They also check that the clipboard change count stays the same for each capture.
 
 `--expect-interaction` checks the tool list, permission states, and safe
-rejections. It does not send desktop events or request permissions. With
-screen capture permission and a normal window in focus, pass
-`--capture-window` to check the window PNG, its dimensions, and that the
-pasteboard change count stays the same. For a live input test, launch a
-disposable bundle with a distinct bundle identifier and
+rejections. It does not send desktop events or prompt for permissions. To
+test only the focused-window capture, pass `--capture-window`. For a live
+input test, launch a disposable bundle with a distinct bundle identifier and
 the same short, private `XDG_RUNTIME_DIR` for the app and helper. Use a
 scratch window and confirm its focus before each input call. Test the fresh
 capture, exact pointer position, literal text, hold release, and a visual wait
@@ -210,13 +202,13 @@ shown above. Grant Computer Use screen capture permission. Quit and reopen
 the app if macOS asks. Confirm capture works with the first build:
 
 ```sh
-python3 native/macos/smoke.py --app "$app" --screenshots
+python3 native/macos/smoke.py --app "$app" --capture
 ```
 
-Focus a normal window before each test. The test replaces the pasteboard.
+Focus a normal window before each test.
 Quit the first build. Replace it with the second bundle at the same path.
 Open the second build. Run the same smoke test again. Permission retention
-passes only if both captures work without another grant.
+passes only if both builds capture the screen and window without another grant.
 
 ## Regenerate Swift bindings
 

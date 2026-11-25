@@ -9,20 +9,13 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-#[cfg(target_os = "linux")]
-use computer_use_native::NativeBackend;
-#[cfg(target_os = "linux")]
 use computer_use_protocol::{
-    MAX_SCREENSHOT_BYTES, MAX_SCREENSHOT_MESSAGE_BYTES, local_socket_path,
-};
-use computer_use_protocol::{
-    RUNTIME_DIR_ENV, SOCKET_FILENAME,
+    MAX_CAPTURE_MESSAGE_BYTES, MAX_SCREENSHOT_BYTES, RUNTIME_DIR_ENV, SOCKET_FILENAME,
     v1::{
         ActionOutcome, CapabilityState, CaptureRef, CaptureRequest, CaptureResponse,
         GetCapabilitiesRequest, GetCapabilitiesResponse, Modifier, PerformActionRequest,
-        PerformActionResponse, PointerButton, ScreenshotRequest, ScreenshotResponse,
-        ScreenshotTarget, StatusRequest, StatusResponse, WaitForChangeRequest,
-        WaitForChangeResponse, WaitOutcome,
+        PerformActionResponse, PointerButton, ScreenshotTarget, StatusRequest, StatusResponse,
+        WaitForChangeRequest, WaitForChangeResponse, WaitOutcome,
         backend_server::{Backend, BackendServer},
         interaction_service_server::InteractionService,
         interaction_service_server::InteractionServiceServer,
@@ -136,7 +129,6 @@ impl StdioClient {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn status_through_stdio_and_grpc() {
     let dir = runtime_dir();
@@ -144,7 +136,7 @@ async fn status_through_stdio_and_grpc() {
     let mut server = JoinSet::new();
     server.spawn(
         Server::builder()
-            .add_service(BackendServer::new(NativeBackend))
+            .add_service(BackendServer::new(StatusFixture("linux")))
             .serve_with_incoming(UnixListenerStream::new(listener)),
     );
 
@@ -161,7 +153,7 @@ async fn status_through_stdio_and_grpc() {
 
     let listing = client.request(2, "tools/list", json!({})).await;
     let tools = listing["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 19, "{listing}");
+    assert_eq!(tools.len(), 17, "{listing}");
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap();
     assert_eq!(tool("backend_status")["annotations"]["readOnlyHint"], true);
     assert_eq!(tool("clipboard_read")["annotations"]["readOnlyHint"], true);
@@ -169,16 +161,9 @@ async fn status_through_stdio_and_grpc() {
         assert_eq!(tool(name)["annotations"]["readOnlyHint"], false);
     }
     for name in ["screenshot_screen", "screenshot_window"] {
-        let screenshot = tool(name);
-        assert_eq!(screenshot["inputSchema"]["properties"], json!({}));
-        assert_eq!(screenshot["annotations"]["readOnlyHint"], false);
-        assert!(
-            screenshot["description"]
-                .as_str()
-                .unwrap()
-                .contains("replace the clipboard")
-        );
+        assert!(!tools.iter().any(|tool| tool["name"] == name), "{listing}");
     }
+    assert_eq!(tool("capture")["annotations"]["readOnlyHint"], true);
 
     let call = client
         .request(3, "tools/call", json!({ "name": "backend_status" }))
@@ -340,23 +325,17 @@ async fn interaction_schemas_and_local_validation() {
 struct InteractionFixture {
     actions: mpsc::UnboundedSender<PerformActionRequest>,
     pending_requests: Option<mpsc::UnboundedSender<oneshot::Receiver<()>>>,
+    capture_png: Option<Vec<u8>>,
 }
 
-struct StatusFixture;
+struct StatusFixture(&'static str);
 
 #[tonic::async_trait]
 impl Backend for StatusFixture {
     async fn status(&self, _: Request<StatusRequest>) -> Result<Response<StatusResponse>, Status> {
         Ok(Response::new(StatusResponse {
-            platform: "fixture".into(),
+            platform: self.0.into(),
         }))
-    }
-
-    async fn screenshot(
-        &self,
-        _: Request<ScreenshotRequest>,
-    ) -> Result<Response<ScreenshotResponse>, Status> {
-        Err(Status::unimplemented("legacy screenshot"))
     }
 }
 
@@ -389,7 +368,10 @@ impl InteractionService for InteractionFixture {
                 width: 1,
                 height: 1,
             }),
-            png: STANDARD.decode(PNG_BASE64).unwrap(),
+            png: self
+                .capture_png
+                .clone()
+                .unwrap_or_else(|| STANDARD.decode(PNG_BASE64).unwrap()),
         }))
     }
 
@@ -463,10 +445,11 @@ async fn interaction_requests_and_receipts_through_stdio() {
     let mut server = JoinSet::new();
     server.spawn(
         Server::builder()
-            .add_service(BackendServer::new(StatusFixture))
+            .add_service(BackendServer::new(StatusFixture("fixture")))
             .add_service(InteractionServiceServer::new(InteractionFixture {
                 actions: send,
                 pending_requests: None,
+                capture_png: None,
             }))
             .serve_with_incoming(UnixListenerStream::new(listener)),
     );
@@ -671,6 +654,7 @@ async fn stdio_cancellation_drops_in_flight_action_rpc() {
             .add_service(InteractionServiceServer::new(InteractionFixture {
                 actions: send,
                 pending_requests: Some(pending),
+                capture_png: None,
             }))
             .serve_with_incoming(UnixListenerStream::new(listener)),
     );
@@ -712,252 +696,67 @@ async fn stdio_cancellation_drops_in_flight_action_rpc() {
 
 const PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn niri_screenshots_wait_for_async_png_completion() {
-    let dir = runtime_dir();
-    fs::write(
-        dir.path().join("fixture"),
-        STANDARD.decode(PNG_BASE64).unwrap(),
-    )
-    .unwrap();
-    fake_helper(
-        dir.path(),
-        "niri",
-        r#"
-        set -eu
-        test "$1 $2" = 'msg action'
-        case "$3" in
-            screenshot-screen)
-                test "$#" -eq 7
-                test "$4 $5 $6" = '--show-pointer false --path'
-                output="$7" ;;
-            screenshot-window)
-                test "$#" -eq 5
-                test "$4" = '--path'
-                output="$5" ;;
-            *) exit 1 ;;
-        esac
-        case "$output" in "$XDG_RUNTIME_DIR"/computer-use-screenshot-*/capture.png) ;; *) exit 1 ;; esac
-        echo "$3" >> "$XDG_RUNTIME_DIR/targets"
-        /bin/head -c -12 "$XDG_RUNTIME_DIR/fixture" > "$output"
-        (
-            /bin/sleep 0.15
-            /bin/tail -c 12 "$XDG_RUNTIME_DIR/fixture" >> "$output"
-        ) </dev/null >/dev/null 2>&1 &
-    "#,
-    );
-    // Niri uses its own clipboard; no wl-copy or Spectacle is present on this PATH.
-    let mut backend = test_backend(dir.path(), "niri").await;
-    assert_screenshots(dir.path()).await;
-    assert_eq!(
-        fs::read_to_string(dir.path().join("targets")).unwrap(),
-        "screenshot-screen\nscreenshot-window\n"
-    );
-    assert_capture_cleanup(dir.path());
-    backend.kill().await.unwrap();
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn kde_screenshots_copy_png_and_report_helper_errors() {
-    let dir = runtime_dir();
-    fs::write(
-        dir.path().join("fixture"),
-        STANDARD.decode(PNG_BASE64).unwrap(),
-    )
-    .unwrap();
-    fake_helper(
-        dir.path(),
-        "spectacle",
-        r#"
-        set -eu
-        test "$#" -eq 6
-        test "$1 $2 $3 $5" = '--background --new-instance --nonotify --output'
-        case "$4" in --current|--activewindow) ;; *) exit 1 ;; esac
-        case "$6" in "$XDG_RUNTIME_DIR"/computer-use-screenshot-*/capture.png) ;; *) exit 1 ;; esac
-        echo "$4" >> "$XDG_RUNTIME_DIR/targets"
-        /bin/cat "$XDG_RUNTIME_DIR/fixture" > "$6"
-    "#,
-    );
-    fake_helper(
-        dir.path(),
-        "wl-copy",
-        r#"
-        set -eu
-        test "$#" -eq 2
-        test "$1 $2" = '--type image/png'
-        case "$TMPDIR" in "$XDG_RUNTIME_DIR"/computer-use-screenshot-*) ;; *) exit 1 ;; esac
-        test "$(/bin/stat -c %a "$TMPDIR")" = 700
-        /bin/cat > "$TMPDIR/copy"
-        /bin/cat "$TMPDIR/copy" >> "$XDG_RUNTIME_DIR/clipboard"
-    "#,
-    );
-    let mut backend = test_backend(dir.path(), "kde").await;
-    assert_screenshots(dir.path()).await;
-    assert_eq!(
-        fs::read_to_string(dir.path().join("targets")).unwrap(),
-        "--current\n--activewindow\n"
-    );
+async fn capture_png_size_limit_through_stdio() {
     let png = STANDARD.decode(PNG_BASE64).unwrap();
-    assert_eq!(
-        fs::read(dir.path().join("clipboard")).unwrap(),
-        png.repeat(2)
-    );
-    // Insert a valid private ancillary chunk immediately before IEND.
     assert_eq!(MAX_SCREENSHOT_BYTES, 11 * 1024 * 1024);
     let length = MAX_SCREENSHOT_BYTES - png.len() - 12;
     let (before_end, end) = png.split_at(png.len() - 12);
-    let mut limit_png = before_end.to_vec();
-    limit_png.extend((length as u32).to_be_bytes());
-    limit_png.extend(b"ruSt");
-    limit_png.resize(limit_png.len() + length, 0);
-    // CRC-32 of "ruSt" followed by 11,534,254 zero bytes.
-    limit_png.extend(0x19d3_b523_u32.to_be_bytes());
-    limit_png.extend(end);
-    assert_eq!(limit_png.len(), MAX_SCREENSHOT_BYTES);
-    fs::write(dir.path().join("fixture"), &limit_png).unwrap();
-    let mut client = StdioClient::spawn(dir.path());
-    let response = client
-        .request(1, "tools/call", json!({"name": "screenshot_screen"}))
-        .await;
-    assert_eq!(response["isError"], false);
-    assert_eq!(response["content"][0]["type"], "image");
-    assert_eq!(response["content"][0]["mimeType"], "image/png");
-    assert!(
-        STANDARD
-            .decode(response["content"][0]["data"].as_str().unwrap())
-            .unwrap()
-            == limit_png,
-        "boundary PNG did not round-trip"
-    );
-    client.close().await;
-    // An additional byte must fail before any clipboard copy.
-    fs::OpenOptions::new()
-        .write(true)
-        .open(dir.path().join("fixture"))
-        .unwrap()
-        .set_len(MAX_SCREENSHOT_BYTES as u64 + 1)
-        .unwrap();
-    assert_screenshot_error(dir.path(), "11 MiB limit").await;
-    assert_eq!(
-        fs::metadata(dir.path().join("clipboard")).unwrap().len(),
-        (png.len() * 2 + limit_png.len()) as u64
-    );
+    let mut image = before_end.to_vec();
+    image.extend((length as u32).to_be_bytes());
+    image.extend(b"ruSt");
+    image.resize(image.len() + length, 0);
+    // CRC-32 of "ruSt" followed by the zero-filled ancillary chunk.
+    image.extend(0x19d3_b523_u32.to_be_bytes());
+    image.extend(end);
 
-    fs::remove_file(dir.path().join("wl-copy")).unwrap();
-    fs::write(dir.path().join("fixture"), &png).unwrap();
-    assert_screenshot_error(dir.path(), "Required executable wl-copy").await;
-    fs::write(dir.path().join("fixture"), b"incomplete").unwrap();
-    assert_screenshot_error(dir.path(), "complete PNG").await;
-    assert_capture_cleanup(dir.path());
-    backend.kill().await.unwrap();
-}
-
-#[cfg(target_os = "linux")]
-async fn assert_screenshots(dir: &Path) {
-    let mut client = StdioClient::spawn(dir);
-    for (name, id) in [("screenshot_screen", 1), ("screenshot_window", 2)] {
-        let response = client
-            .request(id, "tools/call", json!({"name": name}))
-            .await;
-        assert_eq!(response["isError"], false, "{response}");
-        assert_eq!(
-            response["content"],
-            json!([{
-                "type": "image",
-                "mimeType": "image/png",
-                "data": PNG_BASE64
-            }])
-        );
-    }
-    client.close().await;
-}
-
-#[cfg(target_os = "linux")]
-async fn assert_screenshot_error(dir: &Path, message: &str) {
-    let mut client = StdioClient::spawn(dir);
-    let response = client
-        .request(1, "tools/call", json!({"name": "screenshot_screen"}))
-        .await;
-    assert_eq!(response["isError"], true, "{response}");
-    assert!(
-        response["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains(message),
-        "{response}"
-    );
-    client.close().await;
-}
-
-#[cfg(target_os = "linux")]
-fn assert_capture_cleanup(dir: &Path) {
-    assert!(fs::read_dir(dir).unwrap().all(|entry| {
-        !entry
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with("computer-use-screenshot-")
-    }));
-}
-
-#[cfg(target_os = "linux")]
-fn fake_helper(dir: &Path, program: &str, script: &str) {
-    let path = dir.join(program);
-    fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-}
-
-#[cfg(target_os = "linux")]
-async fn test_backend(dir: &Path, desktop: &str) -> Child {
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command
-        .args(["--ignored", "--exact", "isolated_backend"])
-        .env_clear()
-        .env(RUNTIME_DIR_ENV, dir)
-        .env("PATH", dir)
-        .env("COMPUTER_USE_TEST_BACKEND", "1")
-        .kill_on_drop(true);
-    match desktop {
-        "niri" => command.env("NIRI_SOCKET", dir.join("fake-niri.sock")),
-        "kde" => command
-            .env("WAYLAND_DISPLAY", "fake-wayland")
-            .env("XDG_CURRENT_DESKTOP", "KDE"),
-        _ => unreachable!(),
-    };
-    let mut child = command.spawn().unwrap();
-    timeout(TEST_TIMEOUT, async {
-        while !dir.join(SOCKET_FILENAME).exists() {
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "test backend exited early"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    for oversized in [false, true] {
+        let mut png = image.clone();
+        if oversized {
+            png.push(0);
         }
-    })
-    .await
-    .expect("test backend did not bind socket");
-    child
-}
-
-// Run the real gRPC handler in a subprocess to isolate fake PATH and session variables.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-#[ignore]
-async fn isolated_backend() {
-    if std::env::var("COMPUTER_USE_TEST_BACKEND").as_deref() != Ok("1") {
-        return;
-    }
-    let listener = UnixListener::bind(local_socket_path().unwrap()).unwrap();
-    Server::builder()
-        .add_service(
-            BackendServer::new(NativeBackend)
-                .max_encoding_message_size(MAX_SCREENSHOT_MESSAGE_BYTES),
+        let dir = runtime_dir();
+        let listener = UnixListener::bind(dir.path().join(SOCKET_FILENAME)).unwrap();
+        let (actions, _) = mpsc::unbounded_channel();
+        let mut server = JoinSet::new();
+        server.spawn(
+            Server::builder()
+                .add_service(
+                    InteractionServiceServer::new(InteractionFixture {
+                        actions,
+                        pending_requests: None,
+                        capture_png: Some(png),
+                    })
+                    .max_encoding_message_size(MAX_CAPTURE_MESSAGE_BYTES),
+                )
+                .serve_with_incoming(UnixListenerStream::new(listener)),
+        );
+        let mut client = StdioClient::spawn(dir.path());
+        let response = call_tool(
+            &mut client,
+            1,
+            "capture",
+            json!({"target": "focused_screen"}),
         )
-        .serve_with_incoming(UnixListenerStream::new(listener))
-        .await
-        .unwrap();
+        .await;
+        assert_eq!(response["isError"], oversized);
+        if oversized {
+            assert_eq!(
+                response["content"][0]["text"],
+                "Backend returned invalid capture metadata or an empty or oversized PNG"
+            );
+        } else {
+            assert_eq!(response["content"][0]["mimeType"], "image/png");
+            assert!(
+                STANDARD
+                    .decode(response["content"][0]["data"].as_str().unwrap())
+                    .unwrap()
+                    == image
+            );
+        }
+        client.close().await;
+        server.shutdown().await;
+    }
 }
 
 #[tokio::test]
@@ -978,10 +777,11 @@ async fn missing_backend_returns_a_tool_error() {
             .unwrap()
             .contains(&json!(VERSION))
     );
-    for (id, name) in [(2, "backend_status"), (3, "screenshot_screen")] {
-        let call = client
-            .request(id, "tools/call", json!({ "name": name }))
-            .await;
+    for (id, name, args) in [
+        (2, "backend_status", json!({})),
+        (3, "capture", json!({"target": "focused_screen"})),
+    ] {
+        let call = call_tool(&mut client, id, name, args).await;
         assert_eq!(call["isError"], true, "{call}");
         assert!(
             call["content"][0]["text"]

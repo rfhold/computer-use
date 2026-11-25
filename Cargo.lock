@@ -187,7 +187,6 @@ name = "computer-use-mcp"
 version = "0.3.4"
 dependencies = [
  "base64",
- "computer-use-native",
  "computer-use-protocol",
  "getrandom",
  "hyper-util",

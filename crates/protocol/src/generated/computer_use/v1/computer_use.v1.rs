@@ -8,16 +8,6 @@ pub struct StatusResponse {
     #[prost(string, tag="1")]
     pub platform: ::prost::alloc::string::String,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ScreenshotRequest {
-    #[prost(enumeration="ScreenshotTarget", tag="1")]
-    pub target: i32,
-}
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ScreenshotResponse {
-    #[prost(bytes="vec", tag="1")]
-    pub png: ::prost::alloc::vec::Vec<u8>,
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum ScreenshotTarget {

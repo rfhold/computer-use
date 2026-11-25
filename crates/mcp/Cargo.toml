@@ -22,6 +22,3 @@ tower = { version = "0.5", features = ["util"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "process", "sync"] }
 tokio-stream.workspace = true
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-computer-use-native = { path = "../../native/linux" }

@@ -89,12 +89,4 @@ private struct BackendService: ComputerUse_V1_Backend.SimpleServiceProtocol {
         response.platform = "macos"
         return response
     }
-
-    func screenshot(
-        request: ComputerUse_V1_ScreenshotRequest, context: ServerContext
-    ) async throws -> ComputerUse_V1_ScreenshotResponse {
-        var response = ComputerUse_V1_ScreenshotResponse()
-        response.png = try await Screenshot.capture(request.target)
-        return response
-    }
 }
