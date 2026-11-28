@@ -1,4 +1,6 @@
 #[cfg(unix)]
+mod events;
+#[cfg(unix)]
 mod input;
 #[cfg(unix)]
 mod server;
@@ -13,10 +15,17 @@ use server::ComputerUse;
 #[cfg(unix)]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let service = ComputerUse::new(local_socket_path()?)?
-        .serve(stdio())
-        .await?;
-    service.waiting().await?;
+    let computer_use = ComputerUse::new(local_socket_path()?)?;
+    let output_failed = computer_use.output_failed();
+    let service = computer_use.serve(stdio()).await?;
+    tokio::select! {
+        biased;
+        _ = output_failed.notified() => {
+            // Tokio stdout can be stuck in a blocking write during runtime teardown.
+            std::process::exit(1);
+        }
+        result = service.waiting() => { result?; }
+    }
     Ok(())
 }
 

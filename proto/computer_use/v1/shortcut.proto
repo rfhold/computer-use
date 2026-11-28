@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package computer_use.v1;
+
+service ShortcutService {
+  rpc WatchShortcut(WatchShortcutRequest) returns (stream WatchShortcutResponse);
+}
+
+message WatchShortcutRequest {
+  // Canonical subset of Ctrl, Alt, Shift, Super, in that order.
+  repeated string chord = 1;
+  string trigger = 2;
+  bool key_down = 3;
+  bool key_up = 4;
+}
+
+message WatchShortcutResponse {
+  uint64 generation = 1;
+  // RFC 3339 UTC timestamp at native observation.
+  string timestamp = 2;
+  oneof event {
+    ShortcutReady ready = 3;
+    ShortcutEdge edge = 4;
+    ShortcutReset reset = 5;
+  }
+}
+
+message ShortcutReady {
+  string effective_trigger = 1;
+}
+
+enum ShortcutEdge {
+  SHORTCUT_EDGE_UNSPECIFIED = 0;
+  SHORTCUT_EDGE_DOWN = 1;
+  SHORTCUT_EDGE_UP = 2;
+}
+
+message ShortcutReset {
+  string reason = 1;
+}

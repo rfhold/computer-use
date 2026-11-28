@@ -210,6 +210,44 @@ Quit the first build. Replace it with the second bundle at the same path.
 Open the second build. Run the same smoke test again. Permission retention
 passes only if both builds capture the screen and window without another grant.
 
+## Global shortcut events
+
+The menu bar app registers exact shortcuts through Carbon. It does not
+use an input monitor or require Screen & System Audio Recording or
+Accessibility permission for shortcut watches. The standalone backend
+returns `unsupported`. `Super` maps to Command.
+
+| Trigger names | Modifier required |
+| --- | --- |
+| `A`–`Z`, `0`–`9`, and the ANSI punctuation keys `` ` - = [ ] \ ; ' , . / `` | Yes |
+| `Numpad0`–`Numpad9`, `NumpadDecimal`, `NumpadMultiply`, `NumpadAdd`, `NumpadDivide`, `NumpadSubtract`, `NumpadEqual`, `NumpadComma` | Yes |
+| `ISOSection`, `JISYen`, `JISUnderscore` | Yes |
+| `Space`, `Enter`, `Escape`, `Tab`, `Backspace`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`, `Left`, `Right`, `Up`, `Down`, `Help` | No |
+| `F1`–`F20`, `NumpadClear`, `NumpadEnter`, `Eisu`, `Kana` | No |
+
+These names identify physical key positions. The `ready` label does not
+track the active layout. Some keyboards lack keys in the table. Media
+keys, modifier-only shortcuts, `F21`–`F24`, and `Insert` are not supported.
+Carbon registration is nonexclusive. macOS can suppress delivery for a
+shortcut that another app owns exclusively, even after `ready`. Choose
+a different shortcut if no events arrive.
+
+Use a disposable development app for the live check. Start the app before
+the command. If the shortcut conflicts with another app, pass a different
+trigger with `--shortcut-trigger`.
+
+```sh
+python3 native/macos/smoke.py --app "$app" --shortcuts
+```
+
+The test asks for two physical press and release cycles. It checks fan-out
+to separate helpers, edge filters, and removal after the last watcher.
+To verify only the standalone backend’s rejection, run:
+
+```sh
+python3 native/macos/smoke.py --expect-shortcuts-unavailable
+```
+
 ## Regenerate Swift bindings
 
 Normal builds use the checked-in generated Swift files. After a change to

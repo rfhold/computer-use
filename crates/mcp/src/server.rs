@@ -23,8 +23,8 @@ use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     handler::server::{common::schema_for_input, tool::ToolCallContext, wrapper::Parameters},
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject,
-        ServerCapabilities, ServerConfig,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, CustomRequest,
+        CustomResult, JsonObject, ServerCapabilities, ServerConfig,
     },
     service::RequestContext,
     tool, tool_handler, tool_router,
@@ -80,11 +80,16 @@ pub(crate) struct ComputerUse {
     backend: BackendClient<Channel>,
     interaction: InteractionServiceClient<Channel>,
     desktop: DesktopServiceClient<Channel>,
+    events: crate::events::ShortcutEvents,
     owner_token: [u8; 32],
 }
 
 #[tool_router]
 impl ComputerUse {
+    pub(crate) fn output_failed(&self) -> std::sync::Arc<tokio::sync::Notify> {
+        self.events.output_failed.clone()
+    }
+
     pub(crate) fn new(socket: PathBuf) -> io::Result<Self> {
         let mut owner_token = [0; 32];
         getrandom::fill(&mut owner_token)
@@ -100,7 +105,8 @@ impl ComputerUse {
             backend: BackendClient::new(channel.clone()),
             interaction: InteractionServiceClient::new(channel.clone())
                 .max_decoding_message_size(MAX_CAPTURE_MESSAGE_BYTES),
-            desktop: DesktopServiceClient::new(channel),
+            desktop: DesktopServiceClient::new(channel.clone()),
+            events: crate::events::ShortcutEvents::new(channel),
             owner_token,
         })
     }
@@ -562,7 +568,20 @@ impl ComputerUse {
 #[tool_handler]
 impl ServerHandler for ComputerUse {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_extensions_with(crate::events::extensions())
+                .build(),
+        )
+    }
+
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        self.events.handle(request, context).await
     }
 
     async fn call_tool(

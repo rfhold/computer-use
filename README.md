@@ -158,6 +158,65 @@ Run the native backend from your desktop session. On Linux, use Wayland.
 Call `backend_status` to check which interaction modes are available.
 Only connect MCP clients you trust with the contents of your desktop.
 
+### Global shortcut events
+
+The macOS app supports the draft `io.modelcontextprotocol/events` extension
+over local stdio. Linux does not yet support shortcut watches. The helper
+advertises the extension through `server/discover`. Clients opt in through
+`_meta["io.modelcontextprotocol/clientCapabilities"].extensions` on requests
+for MCP protocol `2026-07-28`.
+
+Call `events/list` to discover the push-only `desktop.shortcut` event. Open
+one `events/stream` request per shortcut with these parameters, plus the
+usual MCP request `_meta`:
+
+```json
+{
+  "name": "desktop.shortcut",
+  "arguments": {
+    "chord": ["Ctrl", "Alt"],
+    "trigger": "Space",
+    "options": { "keyDown": true, "keyUp": true }
+  }
+}
+```
+
+The chord contains modifiers (`Ctrl`, `Alt`, `Shift`, `Super`). The trigger
+names one key. Set both options and select at least one edge. Letters,
+digits, punctuation, and keypad typing keys require a modifier.
+Computer Use normalizes modifier order and ASCII letter case.
+See the [macOS key list](native/macos/README.md#global-shortcut-events).
+The OS can refuse a shortcut.
+
+The request stays open. Computer Use sends `notifications/events/active`,
+then `notifications/events/event` with `params.data` in one of these forms:
+
+```json
+{"kind":"ready","generation":1,"effectiveTrigger":"Control+Option+Space"}
+{"kind":"edge","generation":1,"edge":"down"}
+{"kind":"edge","generation":1,"edge":"up"}
+{"kind":"reset","generation":1,"reason":"registration_changed"}
+```
+
+Every notification carries the original request ID in
+`params._meta["io.modelcontextprotocol/subscriptionId"]`. App events also
+carry `name`, `eventId`, and `timestamp`. Idle subscriptions receive a
+heartbeat after 15 seconds. A reset invalidates the current generation and
+precedes a new `ready`; the current macOS backend has no need to reset
+unaffected shortcuts. On reset, termination, or disconnect, discard any
+active hold. Computer Use sends no synthetic release and supports no replay.
+
+Cancel with `notifications/cancelled` or close the helper’s stdin. Multiple
+clients share one native registration for the same normalized shortcut. The
+registration lasts until the last watcher leaves. Clients that join during
+a press start with the next press cycle. Computer Use exposes shortcut
+edges only, not general keyboard input. The limits are 64 watches per helper,
+64 distinct chords and 256 watches per backend, and 32 queued events per watcher.
+Queue overflow ends the affected watch. If the helper cannot write a shortcut
+notification to stdout, it closes that stdio connection and all its watches.
+
+### Capture and input
+
 | Tools | Use |
 | --- | --- |
 | `capture` | Get a clipboard-free PNG, its pixel dimensions, and an opaque capture ID. |

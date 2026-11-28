@@ -519,4 +519,77 @@ pub mod os_open_request {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct OsOpenResponse {
 }
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WatchShortcutRequest {
+    /// Canonical subset of Ctrl, Alt, Shift, Super, in that order.
+    #[prost(string, repeated, tag="1")]
+    pub chord: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, tag="2")]
+    pub trigger: ::prost::alloc::string::String,
+    #[prost(bool, tag="3")]
+    pub key_down: bool,
+    #[prost(bool, tag="4")]
+    pub key_up: bool,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WatchShortcutResponse {
+    #[prost(uint64, tag="1")]
+    pub generation: u64,
+    /// RFC 3339 UTC timestamp at native observation.
+    #[prost(string, tag="2")]
+    pub timestamp: ::prost::alloc::string::String,
+    #[prost(oneof="watch_shortcut_response::Event", tags="3, 4, 5")]
+    pub event: ::core::option::Option<watch_shortcut_response::Event>,
+}
+/// Nested message and enum types in `WatchShortcutResponse`.
+pub mod watch_shortcut_response {
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Event {
+        #[prost(message, tag="3")]
+        Ready(super::ShortcutReady),
+        #[prost(enumeration="super::ShortcutEdge", tag="4")]
+        Edge(i32),
+        #[prost(message, tag="5")]
+        Reset(super::ShortcutReset),
+    }
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShortcutReady {
+    #[prost(string, tag="1")]
+    pub effective_trigger: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShortcutReset {
+    #[prost(string, tag="1")]
+    pub reason: ::prost::alloc::string::String,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ShortcutEdge {
+    Unspecified = 0,
+    Down = 1,
+    Up = 2,
+}
+impl ShortcutEdge {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "SHORTCUT_EDGE_UNSPECIFIED",
+            Self::Down => "SHORTCUT_EDGE_DOWN",
+            Self::Up => "SHORTCUT_EDGE_UP",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SHORTCUT_EDGE_UNSPECIFIED" => Some(Self::Unspecified),
+            "SHORTCUT_EDGE_DOWN" => Some(Self::Down),
+            "SHORTCUT_EDGE_UP" => Some(Self::Up),
+            _ => None,
+        }
+    }
+}
 // @@protoc_insertion_point(module)

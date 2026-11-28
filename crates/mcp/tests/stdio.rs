@@ -14,12 +14,15 @@ use computer_use_protocol::{
     v1::{
         ActionOutcome, CapabilityState, CaptureRef, CaptureRequest, CaptureResponse,
         GetCapabilitiesRequest, GetCapabilitiesResponse, Modifier, PerformActionRequest,
-        PerformActionResponse, PointerButton, ScreenshotTarget, StatusRequest, StatusResponse,
-        WaitForChangeRequest, WaitForChangeResponse, WaitOutcome,
+        PerformActionResponse, PointerButton, ScreenshotTarget, ShortcutEdge, ShortcutReady,
+        ShortcutReset, StatusRequest, StatusResponse, WaitForChangeRequest, WaitForChangeResponse,
+        WaitOutcome, WatchShortcutRequest, WatchShortcutResponse,
         backend_server::{Backend, BackendServer},
         interaction_service_server::InteractionService,
         interaction_service_server::InteractionServiceServer,
         perform_action_request::Action,
+        shortcut_service_server::{ShortcutService, ShortcutServiceServer},
+        watch_shortcut_response::Event,
     },
 };
 use serde_json::{Value, json};
@@ -32,7 +35,7 @@ use tokio::{
     sync::{mpsc, oneshot},
     time::timeout,
 };
-use tokio_stream::wrappers::UnixListenerStream;
+use tokio_stream::wrappers::{ReceiverStream, UnixListenerStream};
 use tonic::{Request, Response, Status, transport::Server};
 
 const VERSION: &str = "2026-07-28";
@@ -110,6 +113,20 @@ impl StdioClient {
         response["result"].clone()
     }
 
+    async fn receive(&mut self) -> Value {
+        self.receive_within(TEST_TIMEOUT).await
+    }
+
+    async fn receive_within(&mut self, wait: Duration) -> Value {
+        let mut line = String::new();
+        let bytes = timeout(wait, self.output.read_line(&mut line))
+            .await
+            .expect("read MCP line before timeout")
+            .expect("read MCP line");
+        assert_ne!(bytes, 0, "unexpected MCP EOF");
+        serde_json::from_str(&line).unwrap_or_else(|err| panic!("invalid MCP line {line:?}: {err}"))
+    }
+
     async fn close(self) {
         let Self {
             mut child,
@@ -127,6 +144,302 @@ impl StdioClient {
         assert_eq!(bytes, 0, "unexpected stdout: {trailing:?}");
         assert!(status.success(), "{status}");
     }
+}
+
+type WatchSender = mpsc::Sender<Result<WatchShortcutResponse, Status>>;
+
+struct FakeShortcuts(mpsc::Sender<(WatchShortcutRequest, WatchSender)>);
+
+#[tonic::async_trait]
+impl ShortcutService for FakeShortcuts {
+    type WatchShortcutStream = ReceiverStream<Result<WatchShortcutResponse, Status>>;
+
+    async fn watch_shortcut(
+        &self,
+        req: Request<WatchShortcutRequest>,
+    ) -> Result<Response<Self::WatchShortcutStream>, Status> {
+        let (tx, rx) = mpsc::channel(8);
+        self.0.send((req.into_inner(), tx)).await.unwrap();
+        Ok(Response::new(ReceiverStream::new(rx)))
+    }
+}
+
+fn events_request(id: u32, method: &str, params: Value) -> Value {
+    let mut request = StdioClient::request_message(id, method, params);
+    request["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] =
+        json!({"extensions": {"io.modelcontextprotocol/events": {}}});
+    request
+}
+
+fn watch_request(id: u32) -> Value {
+    events_request(
+        id,
+        "events/stream",
+        json!({
+            "name": "desktop.shortcut",
+            "arguments": {
+                "chord": ["Alt", "Ctrl"], "trigger": "a",
+                "options": {"keyDown": true, "keyUp": true}
+            }
+        }),
+    )
+}
+
+async fn next_watch(
+    calls: &mut mpsc::Receiver<(WatchShortcutRequest, WatchSender)>,
+) -> (WatchShortcutRequest, WatchSender) {
+    timeout(TEST_TIMEOUT, calls.recv())
+        .await
+        .expect("watch reached backend")
+        .unwrap()
+}
+
+async fn push(tx: &WatchSender, generation: u64, event: Event) {
+    tx.send(Ok(WatchShortcutResponse {
+        generation,
+        timestamp: "2026-11-28T18:00:00.000Z".into(),
+        event: Some(event),
+    }))
+    .await
+    .unwrap();
+}
+
+async fn ready(tx: &WatchSender, generation: u64) {
+    push(
+        tx,
+        generation,
+        Event::Ready(ShortcutReady {
+            effective_trigger: "Ctrl+Alt+A".into(),
+        }),
+    )
+    .await;
+}
+
+async fn notification(client: &mut StdioClient, id: Value, method: &str) -> Value {
+    let message = client.receive().await;
+    assert_eq!(message["method"], method, "{message}");
+    assert_eq!(
+        message["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+        id
+    );
+    message["params"].clone()
+}
+
+#[tokio::test]
+async fn shortcut_event_wire_and_cancellation() {
+    let dir = runtime_dir();
+    let listener = UnixListener::bind(dir.path().join(SOCKET_FILENAME)).unwrap();
+    let (send, mut calls) = mpsc::channel(8);
+    let mut server = JoinSet::new();
+    server.spawn(
+        Server::builder()
+            .add_service(BackendServer::new(StatusFixture("fixture")))
+            .add_service(ShortcutServiceServer::new(FakeShortcuts(send)))
+            .serve_with_incoming(UnixListenerStream::new(listener)),
+    );
+    let mut client = StdioClient::spawn(dir.path());
+
+    let discovery = client.request(1, "server/discover", json!({})).await;
+    assert!(discovery["capabilities"]["extensions"]["io.modelcontextprotocol/events"].is_object());
+    client
+        .send(&StdioClient::request_message(2, "events/list", json!({})))
+        .await;
+    assert_eq!(client.receive().await["error"]["code"], -32602);
+    let listed = client
+        .exchange(&events_request(3, "events/list", json!({})))
+        .await;
+    assert_eq!(listed["events"][0]["name"], "desktop.shortcut");
+    assert_eq!(listed["events"][0]["delivery"], json!(["push"]));
+    let schema = &listed["events"][0]["inputSchema"];
+    for trigger in ["/", "Numpad1", "ISOSection", "JISYen"] {
+        assert!(
+            schema["if"]["properties"]["trigger"]["anyOf"][1]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(trigger))
+        );
+        let mut bare = watch_request(6);
+        bare["params"]["arguments"]["chord"] = json!([]);
+        bare["params"]["arguments"]["trigger"] = json!(trigger);
+        client.send(&bare).await;
+        assert_eq!(client.receive().await["error"]["code"], -32602);
+    }
+
+    let mut invalid = watch_request(4);
+    invalid["params"]["cursor"] = Value::Null;
+    client.send(&invalid).await;
+    assert_eq!(client.receive().await["error"]["code"], -32602);
+    let mut invalid = watch_request(5);
+    invalid["params"]["arguments"]["options"]["keyDown"] = json!(false);
+    invalid["params"]["arguments"]["options"]["keyUp"] = json!(false);
+    client.send(&invalid).await;
+    assert_eq!(client.receive().await["error"]["code"], -32602);
+
+    let mut watch = watch_request(10);
+    watch["id"] = json!("watch-a");
+    client.send(&watch).await;
+    let (request, tx) = next_watch(&mut calls).await;
+    assert_eq!(request.chord, ["Ctrl", "Alt"]);
+    assert_eq!(request.trigger, "A");
+    assert!(request.key_down && request.key_up);
+    ready(&tx, 1).await;
+    notification(&mut client, json!("watch-a"), "notifications/events/active").await;
+    let first = notification(&mut client, json!("watch-a"), "notifications/events/event").await;
+    assert_eq!(first["name"], "desktop.shortcut");
+    assert_eq!(first["eventId"], "1");
+    assert_eq!(
+        first["data"],
+        json!({"kind":"ready","generation":1,"effectiveTrigger":"Ctrl+Alt+A"})
+    );
+    let status = client
+        .request(11, "tools/call", json!({"name":"backend_status"}))
+        .await;
+    assert_eq!(status["structuredContent"]["platform"], "fixture");
+
+    let mut second_watch = watch_request(12);
+    second_watch["params"]["arguments"]["trigger"] = json!("/");
+    client.send(&second_watch).await;
+    let (second_request, second_tx) = next_watch(&mut calls).await;
+    assert_eq!(second_request.trigger, "/");
+    ready(&second_tx, 9).await;
+    notification(&mut client, json!(12), "notifications/events/active").await;
+    notification(&mut client, json!(12), "notifications/events/event").await;
+    push(&tx, 1, Event::Edge(ShortcutEdge::Down as i32)).await;
+    let edge = notification(&mut client, json!("watch-a"), "notifications/events/event").await;
+    assert_eq!(
+        edge["data"],
+        json!({"kind":"edge","generation":1,"edge":"down"})
+    );
+    push(
+        &tx,
+        1,
+        Event::Reset(ShortcutReset {
+            reason: "registration_changed".into(),
+        }),
+    )
+    .await;
+    let reset = notification(&mut client, json!("watch-a"), "notifications/events/event").await;
+    assert_eq!(reset["data"]["kind"], "reset");
+    ready(&tx, 2).await;
+    let reset_ready =
+        notification(&mut client, json!("watch-a"), "notifications/events/event").await;
+    assert_eq!(reset_ready["data"]["generation"], 2);
+
+    let mut cancel = watch_request(0);
+    let meta = cancel["params"]["_meta"].take();
+    client
+        .send(&json!({
+            "jsonrpc":"2.0", "method":"notifications/cancelled",
+            "params":{"requestId":"watch-a","_meta":meta}
+        }))
+        .await;
+    timeout(TEST_TIMEOUT, tx.closed())
+        .await
+        .expect("cancellation dropped backend stream");
+    assert!(!second_tx.is_closed());
+
+    second_tx
+        .send(Err(Status::resource_exhausted("shortcut watch overflow")))
+        .await
+        .unwrap();
+    let terminated = notification(&mut client, json!(12), "notifications/events/terminated").await;
+    assert_eq!(terminated["error"]["data"]["reason"], "overflow");
+    assert_eq!(client.receive().await["result"]["resultType"], "complete");
+    client.close().await;
+}
+
+#[tokio::test]
+async fn shortcut_disconnect_while_awaiting_admission() {
+    let dir = runtime_dir();
+    let listener = UnixListener::bind(dir.path().join(SOCKET_FILENAME)).unwrap();
+    let (send, mut calls) = mpsc::channel(1);
+    let mut server = JoinSet::new();
+    server.spawn(
+        Server::builder()
+            .add_service(ShortcutServiceServer::new(FakeShortcuts(send)))
+            .serve_with_incoming(UnixListenerStream::new(listener)),
+    );
+    let mut client = StdioClient::spawn(dir.path());
+    client.send(&watch_request(1)).await;
+    let (_, tx) = next_watch(&mut calls).await;
+    client.close().await;
+    timeout(TEST_TIMEOUT, tx.closed())
+        .await
+        .expect("EOF dropped backend stream");
+}
+
+#[tokio::test]
+async fn shortcut_heartbeat_and_backend_loss() {
+    let dir = runtime_dir();
+    let listener = UnixListener::bind(dir.path().join(SOCKET_FILENAME)).unwrap();
+    let (send, mut calls) = mpsc::channel(1);
+    let mut server = JoinSet::new();
+    server.spawn(
+        Server::builder()
+            .add_service(ShortcutServiceServer::new(FakeShortcuts(send)))
+            .serve_with_incoming(UnixListenerStream::new(listener)),
+    );
+    let mut client = StdioClient::spawn(dir.path());
+    client.send(&watch_request(1)).await;
+    let (_, tx) = next_watch(&mut calls).await;
+    ready(&tx, 1).await;
+    notification(&mut client, json!(1), "notifications/events/active").await;
+    notification(&mut client, json!(1), "notifications/events/event").await;
+    let heartbeat = client.receive_within(Duration::from_secs(20)).await;
+    assert_eq!(heartbeat["method"], "notifications/events/heartbeat");
+    assert_eq!(
+        heartbeat["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+        1
+    );
+    assert!(heartbeat["params"]["cursor"].is_null());
+    tx.send(Err(Status::unavailable("backend stopped")))
+        .await
+        .unwrap();
+    let terminated = notification(&mut client, json!(1), "notifications/events/terminated").await;
+    assert_eq!(terminated["error"]["data"]["reason"], "backend_unavailable");
+    assert_eq!(client.receive().await["result"]["resultType"], "complete");
+    client.close().await;
+}
+
+#[tokio::test]
+async fn shortcut_blocked_stdout_drops_native_stream() {
+    let dir = runtime_dir();
+    let listener = UnixListener::bind(dir.path().join(SOCKET_FILENAME)).unwrap();
+    let (send, mut calls) = mpsc::channel(1);
+    let mut server = JoinSet::new();
+    server.spawn(
+        Server::builder()
+            .add_service(ShortcutServiceServer::new(FakeShortcuts(send)))
+            .serve_with_incoming(UnixListenerStream::new(listener)),
+    );
+    let mut client = StdioClient::spawn(dir.path());
+    client.send(&watch_request(1)).await;
+    let (_, tx) = next_watch(&mut calls).await;
+    ready(&tx, 1).await;
+    notification(&mut client, json!(1), "notifications/events/active").await;
+    notification(&mut client, json!(1), "notifications/events/event").await;
+    timeout(TEST_TIMEOUT, async {
+        let event = WatchShortcutResponse {
+            generation: 1,
+            timestamp: "2026-11-28T18:00:00.000Z".into(),
+            event: Some(Event::Edge(ShortcutEdge::Down as i32)),
+        };
+        let flood = async {
+            for _ in 0..16_384 {
+                if tx.send(Ok(event.clone())).await.is_err() {
+                    break;
+                }
+            }
+        };
+        tokio::join!(tx.closed(), flood);
+    })
+    .await
+    .expect("stdout backpressure did not close the native watch");
+    let exit = timeout(TEST_TIMEOUT, client.child.wait())
+        .await
+        .expect("helper did not close its blocked stdio transport")
+        .unwrap();
+    assert_eq!(exit.code(), Some(1));
 }
 
 #[tokio::test]

@@ -54,14 +54,18 @@ struct BackendMain {
         let input = InteractionInput()
         let desktop = DesktopInteraction(input: input, tracksDisplays: tracksDisplays)
         defer { desktop.shutdown() }
+        let shortcuts = ShortcutRegistry(registrar: menu == nil ? nil : CarbonShortcutRegistrar())
+        defer { shortcuts.shutdown() }
         let server = GRPCServer(transport: transport, services: [
             BackendService(), InteractionService(desktop: desktop),
             DesktopService(actions: DesktopActions(input: input)),
+            ShortcutService(registry: shortcuts),
         ])
         let serving = Task { try await server.serve() }
         let shutdown: @Sendable () -> Void = {
             Task { @MainActor in
                 desktop.shutdown()
+                shortcuts.shutdown()
                 server.beginGracefulShutdown()
                 DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(2)) {
                     serving.cancel()

@@ -19,12 +19,18 @@ ROOT = Path(__file__).resolve().parents[2]
 CAPTURE_TARGETS = ("focused_window", "focused_screen")
 
 
-def request(client, request_id, method, **params):
-    params["_meta"] = {
+def metadata(events=False):
+    return {
         "io.modelcontextprotocol/protocolVersion": VERSION,
         "io.modelcontextprotocol/clientInfo": {"name": "macos-smoke", "version": "1"},
-        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientCapabilities": (
+            {"extensions": {"io.modelcontextprotocol/events": {}}} if events else {}
+        ),
     }
+
+
+def request(client, request_id, method, **params):
+    params["_meta"] = metadata()
     client.stdin.write(json.dumps({
         "jsonrpc": "2.0", "id": request_id, "method": method, "params": params,
     }) + "\n")
@@ -154,6 +160,103 @@ def check_desktop(client, status, tools):
     print("Desktop tools, capabilities, and safe open rejections verified")
 
 
+class ShortcutClient:
+    def __init__(self, client):
+        self.client = client
+        self.buffer = bytearray()
+
+    def send(self, method, params, request_id=None):
+        message = {"jsonrpc": "2.0", "method": method, "params": params | {"_meta": metadata(events=True)}}
+        if request_id is not None:
+            message["id"] = request_id
+        self.client.stdin.write((json.dumps(message) + "\n").encode())
+        self.client.stdin.flush()
+
+    def receive(self, deadline):
+        while b"\n" not in self.buffer:
+            remaining = max(0, deadline - time.monotonic())
+            assert select.select([self.client.stdout], [], [], remaining)[0], "Shortcut watch timed out"
+            chunk = os.read(self.client.stdout.fileno(), 4096)
+            assert chunk, "Shortcut watch closed"
+            self.buffer.extend(chunk)
+        line, _, self.buffer = self.buffer.partition(b"\n")
+        return json.loads(line)
+
+    def watch(self, up_only=False, trigger="F18"):
+        self.send("events/stream", {
+            "name": "desktop.shortcut",
+            "arguments": {
+                "chord": ["Ctrl", "Alt"], "trigger": trigger,
+                "options": {"keyDown": not up_only, "keyUp": True},
+            },
+        }, request_id=1)
+
+    def event(self, kind, timeout=10):
+        deadline = time.monotonic() + timeout
+        while True:
+            message = self.receive(deadline)
+            assert message["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"] == 1, message
+            if message["method"] == "notifications/events/heartbeat":
+                continue
+            assert message["method"] == f"notifications/events/{kind}", message
+            return message["params"]
+
+
+def check_shortcuts(helper, env, live, trigger):
+    def spawn():
+        return subprocess.Popen([helper], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    with spawn() as first:
+        a = ShortcutClient(first)
+        a.watch(trigger=trigger)
+        if not live:
+            reply = a.receive(time.monotonic() + 10)
+            assert reply["id"] == 1 and reply["error"]["data"]["reason"] == "unsupported", reply
+            print("Standalone backend: shortcut watch reports unsupported")
+            return
+        a.event("active")
+        first_ready = a.event("event")["data"]
+        assert first_ready["kind"] == "ready" and first_ready["effectiveTrigger"], first_ready
+        generation = first_ready["generation"]
+        with spawn() as second:
+            b = ShortcutClient(second)
+            b.watch(up_only=True, trigger=trigger)
+            b.event("active")
+            ready = b.event("event")["data"]
+            assert ready == first_ready, ready
+            print(f"Press and release Ctrl+Alt+{trigger} once.", flush=True)
+            for edge in ("down", "up"):
+                payload = a.event("event", timeout=30)["data"]
+                assert payload == {"kind": "edge", "generation": generation, "edge": edge}, payload
+            payload = b.event("event")["data"]
+            assert payload == {"kind": "edge", "generation": generation, "edge": "up"}, payload
+            a.send("notifications/cancelled", {"requestId": 1})
+            print(f"Press and release Ctrl+Alt+{trigger} again.", flush=True)
+            payload = b.event("event", timeout=30)["data"]
+            assert payload == {"kind": "edge", "generation": generation, "edge": "up"}, payload
+            a.send("tools/list", {}, request_id=2)
+            deadline = time.monotonic() + 10
+            while True:
+                message = a.receive(deadline)
+                if message.get("id") == 2:
+                    assert "tools" in message["result"], message
+                    break
+                assert message["method"] == "notifications/events/heartbeat", message
+    deadline = time.monotonic() + 10
+    while True:
+        with spawn() as third:
+            c = ShortcutClient(third)
+            c.watch(trigger=trigger)
+            c.event("active")
+            ready = c.event("event")["data"]
+            assert ready["kind"] == "ready", ready
+            if ready["generation"] > generation:
+                break
+        assert time.monotonic() < deadline, "Old shortcut registration did not clear"
+        time.sleep(0.05)
+    print("Shortcut fan-out, edge filters, and release after the last watcher verified")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, help="check an already open app bundle")
@@ -164,15 +267,26 @@ def main():
     contract.add_argument("--expect-interaction", action="store_true", help="verify interaction tools and capabilities")
     contract.add_argument("--expect-legacy-status", action="store_true", help="verify legacy status without capabilities")
     parser.add_argument("--expect-desktop", action="store_true", help="verify desktop capabilities and reject invalid open targets")
+    shortcuts = parser.add_mutually_exclusive_group()
+    shortcuts.add_argument("--shortcuts", action="store_true", help="watch a physical shortcut from two MCP clients (requires --app)")
+    shortcuts.add_argument("--expect-shortcuts-unavailable", action="store_true", help="check the standalone shortcut rejection")
+    parser.add_argument("--shortcut-trigger", default="F18", help="trigger for the live Ctrl+Alt shortcut check")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--capture", action="store_true", help="verify focused-screen and focused-window capture without clipboard changes")
     mode.add_argument("--capture-window", action="store_true", help="capture the focused window and verify the clipboard stays unchanged")
     mode.add_argument("--expect-denied", action="store_true", help="verify permission errors for both capture targets")
     args = parser.parse_args()
+    if args.shortcuts and not args.app:
+        parser.error("--shortcuts requires --app")
+    if args.expect_shortcuts_unavailable and args.app:
+        parser.error("--expect-shortcuts-unavailable requires the standalone backend")
     if args.app:
         if args.backend:
             parser.error("--backend and --app cannot be used together")
-        check_mcp(args.helper or args.app.resolve() / "Contents/Helpers/computer-use-mcp", os.environ, args)
+        helper = args.helper or args.app.resolve() / "Contents/Helpers/computer-use-mcp"
+        check_mcp(helper, os.environ, args)
+        if args.shortcuts:
+            check_shortcuts(helper, os.environ, live=True, trigger=args.shortcut_trigger)
         return
 
     backend = args.backend or ROOT / "native/macos/.build/debug/ComputerUseMacOS"
@@ -203,6 +317,8 @@ def main():
             expect_failure(backend, env, "bind")
             assert socket.lstat().st_ino == inode
             check_mcp(mcp, env, args)
+            if args.expect_shortcuts_unavailable:
+                check_shortcuts(mcp, env, live=False, trigger=args.shortcut_trigger)
         finally:
             stop(server, getattr(signal, f"SIG{args.signal}"))
             assert server.returncode == 0 and not socket.exists(), "socket cleanup failed"
