@@ -160,11 +160,10 @@ Only connect MCP clients you trust with the contents of your desktop.
 
 ### Global shortcut events
 
-The macOS app supports the draft `io.modelcontextprotocol/events` extension
-over local stdio. Linux does not yet support shortcut watches. The helper
-advertises the extension through `server/discover`. Clients opt in through
-`_meta["io.modelcontextprotocol/clientCapabilities"].extensions` on requests
-for MCP protocol `2026-07-28`.
+Computer Use supports the draft `io.modelcontextprotocol/events` extension
+over local stdio. The helper advertises it through `server/discover`. Clients
+opt in through `_meta["io.modelcontextprotocol/clientCapabilities"].extensions`
+on requests for MCP protocol `2026-07-28`.
 
 Call `events/list` to discover the push-only `desktop.shortcut` event. Open
 one `events/stream` request per shortcut with these parameters, plus the
@@ -186,7 +185,12 @@ names one key. Set both options and select at least one edge. Letters,
 digits, punctuation, and keypad typing keys require a modifier.
 Computer Use normalizes modifier order and ASCII letter case.
 See the [macOS key list](native/macos/README.md#global-shortcut-events).
-The OS can refuse a shortcut.
+The desktop can refuse a shortcut. Linux requires the `computer-use.desktop`
+entry and a Wayland session whose XDG Desktop Portal supports `GlobalShortcuts`
+press and release signals. The portal controls approval and the effective
+shortcut. Computer Use does not listen for raw keyboard input or add
+compositor bindings. The Linux backend passes its automated tests against a
+simulated portal, but has not been tested on Niri or against a real portal.
 
 The request stays open. Computer Use sends `notifications/events/active`,
 then `notifications/events/event` with `params.data` in one of these forms:
@@ -201,10 +205,13 @@ then `notifications/events/event` with `params.data` in one of these forms:
 Every notification carries the original request ID in
 `params._meta["io.modelcontextprotocol/subscriptionId"]`. App events also
 carry `name`, `eventId`, and `timestamp`. Idle subscriptions receive a
-heartbeat after 15 seconds. A reset invalidates the current generation and
-precedes a new `ready`; the current macOS backend has no need to reset
-unaffected shortcuts. On reset, termination, or disconnect, discard any
-active hold. Computer Use sends no synthetic release and supports no replay.
+heartbeat after 15 seconds. A reset invalidates the current generation.
+On reset, termination, or disconnect, discard any active hold. On Linux, a
+change to the set of requested chords can replace the portal session and
+prompt again. Surviving watches receive a new `ready` generation after
+approval. If the portal changes an active shortcut, Computer Use resets and
+ends the affected session. Computer Use sends no synthetic release and
+supports no replay.
 
 Cancel with `notifications/cancelled` or close the helper’s stdin. Multiple
 clients share one native registration for the same normalized shortcut. The

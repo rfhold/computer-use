@@ -8,6 +8,7 @@ computer-use-protocol.workspace = true
 tonic.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["now"] }
 getrandom = "0.4"
 ksni = "0.3.7"
 png = "0.18"

@@ -204,6 +204,7 @@ dependencies = [
 name = "computer-use-native"
 version = "0.3.4"
 dependencies = [
+ "chrono",
  "computer-use-protocol",
  "getrandom",
  "ksni",

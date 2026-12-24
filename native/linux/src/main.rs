@@ -6,13 +6,14 @@ mod socket;
 mod tray;
 
 #[cfg(target_os = "linux")]
-use computer_use_native::{NativeBackend, NativeDesktop, NativeInteraction};
+use computer_use_native::{NativeBackend, NativeDesktop, NativeInteraction, NativeShortcuts};
 #[cfg(target_os = "linux")]
 use computer_use_protocol::{
     MAX_CAPTURE_MESSAGE_BYTES, local_socket_path,
     v1::{
         backend_server::BackendServer, desktop_service_server::DesktopServiceServer,
         interaction_service_server::InteractionServiceServer,
+        shortcut_service_server::ShortcutServiceServer,
     },
 };
 #[cfg(target_os = "linux")]
@@ -38,9 +39,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (shutdown, notified) = oneshot::channel();
     let interaction = NativeInteraction::new().await;
     let desktop = NativeDesktop::new(&interaction);
+    let shortcuts = NativeShortcuts::new();
     let server = Server::builder()
         .add_service(BackendServer::new(NativeBackend))
         .add_service(DesktopServiceServer::new(desktop))
+        .add_service(
+            ShortcutServiceServer::new(shortcuts.clone())
+                .max_decoding_message_size(4096)
+                .max_encoding_message_size(4096),
+        )
         .add_service(
             InteractionServiceServer::new(interaction.clone())
                 .max_encoding_message_size(MAX_CAPTURE_MESSAGE_BYTES)
@@ -52,7 +59,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::pin!(server);
     tokio::select! {
         result = &mut server => {
-            interaction.shutdown().await;
+            tokio::join!(interaction.shutdown(), shortcuts.shutdown());
             return Ok(result?);
         }
         _ = sigint.recv() => {}
@@ -60,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(()) = quit_requested.recv() => {}
     }
     let _ = shutdown.send(());
-    interaction.shutdown().await;
+    tokio::join!(interaction.shutdown(), shortcuts.shutdown());
     if let Ok(result) = timeout(Duration::from_secs(2), server).await {
         result?;
     }
