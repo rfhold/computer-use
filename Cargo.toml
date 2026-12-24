@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/protocol", "native/linux", "crates/mcp"]
+members = ["crates/protocol", "crates/dots", "native/linux", "crates/mcp"]
 resolver = "3"
 
 [workspace.package]
@@ -8,6 +8,7 @@ edition = "2024"
 
 [workspace.dependencies]
 computer-use-protocol = { path = "crates/protocol" }
+computer-use-dots = { path = "crates/dots" }
 rustix = "1.1"
 tempfile = "3.27"
 tokio = "1"

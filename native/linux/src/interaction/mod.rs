@@ -1,3 +1,4 @@
+mod annotation;
 mod capture;
 mod clipboard;
 mod command;
@@ -24,6 +25,7 @@ use tonic::{Code, Request, Response, Status};
 use crate::screenshot::spectacle::{self, Spectacle};
 
 use self::{
+    annotation::Annotations,
     capture::{Cache, Region, new_id, sample},
     command::{Command, timeout},
     input::Input,
@@ -48,6 +50,7 @@ struct Desktop {
     session: Arc<Session>,
     input: Arc<Input>,
     cache: Cache,
+    annotations: Annotations,
     observers: Arc<Semaphore>,
     window_probes: Semaphore,
 }
@@ -65,6 +68,7 @@ impl NativeInteraction {
                 input: Arc::new(Input::new(session.clone())),
                 session,
                 cache: Cache::default(),
+                annotations: Annotations::new(),
                 observers: Arc::new(Semaphore::new(MAX_OBSERVERS)),
                 window_probes: Semaphore::new(MAX_OBSERVERS),
             }))
@@ -243,7 +247,10 @@ impl InteractionService for NativeInteraction {
         let target = timeout_at(deadline, desktop.session.focused_output())
             .await
             .map_err(|_| timed_out())??;
-        let image = Arc::new(sample(&desktop.session, &target, deadline, permit.clone()).await?);
+        let image = {
+            let _hidden = desktop.annotations.hide().await?;
+            Arc::new(sample(&desktop.session, &target, deadline, permit.clone()).await?)
+        };
         let frame = image.clone();
         let png = timeout_at(
             deadline,
@@ -302,6 +309,8 @@ impl InteractionService for NativeInteraction {
                 elapsed_ms: start.elapsed().as_millis() as u64,
             }))
         };
+        // For the whole wait: blinking at every sample would be worse.
+        let _hidden = desktop.annotations.hide().await?;
         let mut measured = None;
         let mut next = start;
         loop {

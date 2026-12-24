@@ -11,7 +11,8 @@ use computer_use_native::{NativeBackend, NativeDesktop, NativeInteraction, Nativ
 use computer_use_protocol::{
     MAX_CAPTURE_MESSAGE_BYTES, local_socket_path,
     v1::{
-        backend_server::BackendServer, desktop_service_server::DesktopServiceServer,
+        annotation_service_server::AnnotationServiceServer, backend_server::BackendServer,
+        desktop_service_server::DesktopServiceServer,
         interaction_service_server::InteractionServiceServer,
         shortcut_service_server::ShortcutServiceServer,
     },
@@ -43,6 +44,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let server = Server::builder()
         .add_service(BackendServer::new(NativeBackend))
         .add_service(DesktopServiceServer::new(desktop))
+        .add_service(
+            AnnotationServiceServer::new(interaction.clone()).max_decoding_message_size(4096),
+        )
         .add_service(
             ShortcutServiceServer::new(shortcuts.clone())
                 .max_decoding_message_size(4096)

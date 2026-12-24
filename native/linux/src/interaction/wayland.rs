@@ -120,6 +120,8 @@ pub(super) struct Globals {
     )>,
     pub clipboard: Option<(u32, zwlr_data_control_manager_v1::ZwlrDataControlManagerV1)>,
     pub ext_clipboard: Option<(u32, ext_data_control_manager_v1::ExtDataControlManagerV1)>,
+    /// The global that draws above windows, which annotations bind themselves.
+    pub layers: Option<u32>,
     pub window: WindowGlobals,
 }
 
@@ -278,6 +280,15 @@ impl Session {
             return Err(target_lost());
         }
         Ok(output.object.clone())
+    }
+
+    pub fn output_name(&self, target: &Target) -> Result<String, Status> {
+        self.output(target)?;
+        let globals = self.globals.lock().unwrap();
+        let output = globals.outputs.get(&target.global);
+        output
+            .and_then(|output| output.geometry.name.clone())
+            .ok_or_else(target_lost)
     }
 
     pub async fn focused_output(&self) -> Result<Target, Status> {
@@ -648,6 +659,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Events {
                 "ext_data_control_manager_v1" if globals.ext_clipboard.is_none() => {
                     globals.ext_clipboard = Some((name, registry.bind(name, 1, queue, ())))
                 }
+                "zwlr_layer_shell_v1" => globals.layers = Some(name),
                 _ if state.niri_verified => globals.window.bind(registry, queue, name, &interface),
                 _ => {}
             },
@@ -665,6 +677,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Events {
                 }
                 let shm_removed = globals.shm.as_ref().is_some_and(|(id, _)| *id == name);
                 globals.window.remove(name, shm_removed);
+                if globals.layers == Some(name) {
+                    globals.layers = None;
+                }
                 remove(&mut globals.shm, name);
                 remove(&mut globals.seat, name);
                 remove(&mut globals.capture, name);

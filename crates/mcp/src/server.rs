@@ -9,11 +9,13 @@ use computer_use_protocol::v1::{
 use computer_use_protocol::{
     MAX_CAPTURE_MESSAGE_BYTES, MAX_SCREENSHOT_BYTES,
     v1::{
-        ActionOutcome, CapabilityState, CaptureRef, CaptureRequest, ClickAction, DragAction,
+        ActionOutcome, AnnotateRequest, CapabilityState, CaptureRef, CaptureRequest,
+        ClearAnnotationsRequest, ClickAction, DragAction, GetAnnotationCapabilitiesRequest,
         GetCapabilitiesRequest, GetCapabilitiesResponse, KeyDownAction, MovePointerAction,
         PerformActionRequest, Point, PointerButton, PointerDownAction, PressKeysAction,
         ReleaseAllAction, ReleaseHoldAction, ScreenshotTarget, ScrollAction, StatusRequest,
-        TypeTextAction, WaitForChangeRequest, WaitOutcome, backend_client::BackendClient,
+        TypeTextAction, WaitForChangeRequest, WaitOutcome, annotate_request::Mark,
+        annotation_service_client::AnnotationServiceClient, backend_client::BackendClient,
         interaction_service_client::InteractionServiceClient, perform_action_request::Action,
     },
 };
@@ -38,10 +40,10 @@ use tonic::{
 use tower::service_fn;
 
 use crate::input::{
-    CaptureParams, ClickParams, DragParams, ID_MAX_BYTES, KeyDownParams, MoveParams,
-    PointerDownParams, PressKeysParams, ReleaseHoldParams, ScrollParams, TypeTextParams,
-    WaitParams, modifiers, validate_chord, validate_count, validate_duration, validate_key,
-    validate_text, validate_timeout, validate_waypoints,
+    CaptureParams, ClickParams, DragParams, HighlightParams, ID_MAX_BYTES, KeyDownParams,
+    MoveParams, PointAtParams, PointerDownParams, PressKeysParams, ReleaseHoldParams, ScrollParams,
+    TypeTextParams, WaitParams, modifiers, validate_chord, validate_count, validate_duration,
+    validate_key, validate_note, validate_text, validate_timeout, validate_waypoints,
 };
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
@@ -80,6 +82,7 @@ pub(crate) struct ComputerUse {
     backend: BackendClient<Channel>,
     interaction: InteractionServiceClient<Channel>,
     desktop: DesktopServiceClient<Channel>,
+    annotations: AnnotationServiceClient<Channel>,
     events: crate::events::ShortcutEvents,
     owner_token: [u8; 32],
 }
@@ -106,13 +109,14 @@ impl ComputerUse {
             interaction: InteractionServiceClient::new(channel.clone())
                 .max_decoding_message_size(MAX_CAPTURE_MESSAGE_BYTES),
             desktop: DesktopServiceClient::new(channel.clone()),
+            annotations: AnnotationServiceClient::new(channel.clone()),
             events: crate::events::ShortcutEvents::new(channel),
             owner_token,
         })
     }
 
     #[tool(
-        description = "Report the native backend platform and its interaction and desktop capabilities, if available.",
+        description = "Report the native backend platform and its interaction, desktop and annotation capabilities, if available.",
         annotations(read_only_hint = true)
     )]
     async fn backend_status(&self) -> CallToolResult {
@@ -125,12 +129,19 @@ impl ComputerUse {
         let mut desktop = self.desktop.clone();
         let mut desktop_capabilities = Request::new(GetDesktopCapabilitiesRequest {});
         desktop_capabilities.set_timeout(RPC_TIMEOUT);
-        let (status, capabilities, desktop_capabilities) = tokio::join!(
+        let mut annotations = self.annotations.clone();
+        let mut annotation_capabilities = Request::new(GetAnnotationCapabilitiesRequest {});
+        annotation_capabilities.set_timeout(RPC_TIMEOUT);
+        let (status, capabilities, desktop_capabilities, annotation_capabilities) = tokio::join!(
             tokio::time::timeout(RPC_TIMEOUT, backend.status(request)),
             tokio::time::timeout(RPC_TIMEOUT, interaction.get_capabilities(capabilities)),
             tokio::time::timeout(
                 RPC_TIMEOUT,
                 desktop.get_desktop_capabilities(desktop_capabilities)
+            ),
+            tokio::time::timeout(
+                RPC_TIMEOUT,
+                annotations.get_annotation_capabilities(annotation_capabilities)
             ),
         );
         match status {
@@ -159,6 +170,18 @@ impl ComputerUse {
                     }
                     Err(_) => {
                         result["desktop_error"] = json!("Desktop capability request timed out.")
+                    }
+                }
+                match annotation_capabilities {
+                    Ok(Ok(response)) => {
+                        let screen = state(response.into_inner().annotate_focused_screen);
+                        result["annotation"] = json!({ "annotate_focused_screen": screen });
+                    }
+                    Ok(Err(status)) if status.code() == Code::Unimplemented => {}
+                    Ok(Err(status)) => result["annotation_error"] = json!(annotation_error(status)),
+                    Err(_) => {
+                        result["annotation_error"] =
+                            json!("Annotation capability request timed out.")
                     }
                 }
                 CallToolResult::structured(result)
@@ -506,6 +529,63 @@ impl ComputerUse {
         }
     }
 
+    #[tool(
+        description = "Show the user something by drawing a thin outline around a region of a focused_screen capture, with a few words beside it. It replaces the previous annotation, takes no input, disappears by itself, and never appears in captures.",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
+    async fn highlight(&self, Parameters(p): Parameters<HighlightParams>) -> CallToolResult {
+        match p.region.try_into() {
+            Ok(region) => {
+                let mark = Mark::Outline(region);
+                self.annotate(p.capture_id, mark, p.text, p.duration_ms)
+                    .await
+            }
+            Err(error) => tool_error(error),
+        }
+    }
+
+    #[tool(
+        description = "Show the user something small by marking one pixel of a focused_screen capture with a dot and a short line to a few words. It replaces the previous annotation, takes no input, disappears by itself, and never appears in captures.",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
+    async fn point_at(&self, Parameters(p): Parameters<PointAtParams>) -> CallToolResult {
+        let mark = Mark::Point(Point { x: p.x, y: p.y });
+        self.annotate(p.capture_id, mark, p.text, p.duration_ms)
+            .await
+    }
+
+    #[tool(
+        description = "Remove the current annotation before it disappears by itself.",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
+    async fn clear_annotations(&self) -> CallToolResult {
+        let mut annotations = self.annotations.clone();
+        let request = desktop_request(ClearAnnotationsRequest {});
+        annotation_call(annotations.clear_annotations(request), "cleared").await
+    }
+
+    async fn annotate(
+        &self,
+        capture_id: String,
+        mark: Mark,
+        text: String,
+        duration_ms: u32,
+    ) -> CallToolResult {
+        if let Err(error) = validate_id(&capture_id, "capture_id")
+            .and_then(|()| validate_note(&text, duration_ms).map_err(String::from))
+        {
+            return tool_error(error);
+        }
+        let mut annotations = self.annotations.clone();
+        let request = desktop_request(AnnotateRequest {
+            capture_id,
+            mark: Some(mark),
+            text,
+            duration_ms: Some(duration_ms),
+        });
+        annotation_call(annotations.annotate(request), "shown").await
+    }
+
     async fn perform(&self, action: Result<Action, String>) -> CallToolResult {
         let action = match action {
             Ok(action) => action,
@@ -677,6 +757,30 @@ async fn desktop_call<T>(
     };
     let message = desktop_error(status, mutates);
     tool_error(message)
+}
+
+async fn annotation_call<T>(
+    rpc: impl Future<Output = Result<tonic::Response<T>, tonic::Status>>,
+    done: &str,
+) -> CallToolResult {
+    match tokio::time::timeout(DESKTOP_TIMEOUT, rpc).await {
+        Ok(Ok(_)) => CallToolResult::structured(json!({ done: true })),
+        Ok(Err(status)) => tool_error(annotation_error(status)),
+        Err(_) => tool_error("Annotation request timed out."),
+    }
+}
+
+fn annotation_error(status: tonic::Status) -> String {
+    match status.code() {
+        Code::Unimplemented => {
+            "Annotations are unavailable in the current backend; check backend_status.".into()
+        }
+        Code::InvalidArgument | Code::FailedPrecondition | Code::NotFound => {
+            status.message().into()
+        }
+        Code::Unavailable => BACKEND_UNAVAILABLE.into(),
+        code => format!("Annotation request failed: {code}"),
+    }
 }
 
 fn desktop_error(status: tonic::Status, mutates: bool) -> String {

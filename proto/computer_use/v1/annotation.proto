@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package computer_use.v1;
+
+import "computer_use/v1/interaction.proto";
+
+// Drawings above the desktop that show the user what the agent means. They
+// take no input and never appear in this backend's captures.
+service AnnotationService {
+  rpc GetAnnotationCapabilities(GetAnnotationCapabilitiesRequest) returns (GetAnnotationCapabilitiesResponse);
+  // Returns once the annotation is accepted. It replaces the previous one.
+  rpc Annotate(AnnotateRequest) returns (AnnotateResponse);
+  rpc ClearAnnotations(ClearAnnotationsRequest) returns (ClearAnnotationsResponse);
+}
+
+message GetAnnotationCapabilitiesRequest {}
+
+message GetAnnotationCapabilitiesResponse {
+  // Annotate the target of a focused screen capture.
+  CapabilityState annotate_focused_screen = 1;
+}
+
+message AnnotateRequest {
+  string capture_id = 1;
+  oneof mark {
+    // A thin outline around a rectangle wholly within the capture.
+    CaptureRect outline = 2;
+    // A dot beside one pixel, with a line to the text.
+    Point point = 3;
+  }
+  // Up to 400 characters shown beside the mark; empty shows none.
+  string text = 4;
+  // 500 to 600000; absent means 12000.
+  optional uint32 duration_ms = 5;
+}
+
+message AnnotateResponse {}
+
+message ClearAnnotationsRequest {}
+
+message ClearAnnotationsResponse {}

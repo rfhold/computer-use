@@ -458,6 +458,49 @@ impl WaitOutcome {
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetAnnotationCapabilitiesRequest {
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetAnnotationCapabilitiesResponse {
+    /// Annotate the target of a focused screen capture.
+    #[prost(enumeration="CapabilityState", tag="1")]
+    pub annotate_focused_screen: i32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AnnotateRequest {
+    #[prost(string, tag="1")]
+    pub capture_id: ::prost::alloc::string::String,
+    /// Up to 400 characters shown beside the mark; empty shows none.
+    #[prost(string, tag="4")]
+    pub text: ::prost::alloc::string::String,
+    /// 500 to 600000; absent means 12000.
+    #[prost(uint32, optional, tag="5")]
+    pub duration_ms: ::core::option::Option<u32>,
+    #[prost(oneof="annotate_request::Mark", tags="2, 3")]
+    pub mark: ::core::option::Option<annotate_request::Mark>,
+}
+/// Nested message and enum types in `AnnotateRequest`.
+pub mod annotate_request {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Mark {
+        /// A thin outline around a rectangle wholly within the capture.
+        #[prost(message, tag="2")]
+        Outline(super::CaptureRect),
+        /// A dot beside one pixel, with a line to the text.
+        #[prost(message, tag="3")]
+        Point(super::Point),
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AnnotateResponse {
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ClearAnnotationsRequest {
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ClearAnnotationsResponse {
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetDesktopCapabilitiesRequest {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]

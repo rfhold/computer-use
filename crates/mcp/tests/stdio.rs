@@ -466,7 +466,7 @@ async fn status_through_stdio_and_grpc() {
 
     let listing = client.request(2, "tools/list", json!({})).await;
     let tools = listing["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 17, "{listing}");
+    assert_eq!(tools.len(), 20, "{listing}");
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap();
     assert_eq!(tool("backend_status")["annotations"]["readOnlyHint"], true);
     assert_eq!(tool("clipboard_read")["annotations"]["readOnlyHint"], true);
@@ -512,6 +512,13 @@ async fn status_through_stdio_and_grpc() {
         desktop["content"][0]["text"],
         "This desktop tool is unavailable in the current backend; check backend_status.desktop."
     );
+    let point = json!({"capture_id": "old", "x": 1, "y": 2});
+    let point = call_tool(&mut client, 8, "point_at", point).await;
+    assert_eq!(point["isError"], true, "{point}");
+    assert_eq!(
+        point["content"][0]["text"],
+        "Annotations are unavailable in the current backend; check backend_status."
+    );
     client.close().await;
     server.shutdown().await;
 }
@@ -544,6 +551,8 @@ async fn interaction_schemas_and_local_validation() {
         ("key_down", &["key"]),
         ("pointer_down", &["capture_id", "x", "y"]),
         ("release_hold", &["hold_id"]),
+        ("highlight", &["capture_id", "region"]),
+        ("point_at", &["capture_id", "x", "y"]),
         (
             "wait_for_change",
             &["baseline_capture_id", "region", "min_changed_pct"],
@@ -621,6 +630,21 @@ async fn interaction_schemas_and_local_validation() {
                 "min_changed_pct": 0,
             }),
             "greater than 0",
+        ),
+        (
+            "highlight",
+            json!({"capture_id": "c", "region": {"x": 1, "y": 2, "width": 0, "height": 1}}),
+            "positive size",
+        ),
+        (
+            "point_at",
+            json!({"capture_id": "c", "x": 1, "y": 2, "text": "a".repeat(401)}),
+            "at most 400",
+        ),
+        (
+            "point_at",
+            json!({"capture_id": "c", "x": 1, "y": 2, "duration_ms": 499}),
+            "duration_ms must",
         ),
     ]
     .into_iter()

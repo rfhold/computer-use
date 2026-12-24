@@ -158,6 +158,32 @@ Run the native backend from your desktop session. On Linux, use Wayland.
 Call `backend_status` to check which interaction modes are available.
 Only connect MCP clients you trust with the contents of your desktop.
 
+### Annotations
+
+An agent can show the user what it means by drawing above the desktop:
+
+| Tool | Draws |
+| --- | --- |
+| `highlight` | A thin outline around a region, with a few words beside it |
+| `point_at` | A dot at one pixel, with a short line to a few words |
+| `clear_annotations` | Nothing; removes the current annotation early |
+
+Both drawing tools take the `capture_id` of a `focused_screen` capture and
+place the annotation in that capture's pixels. Each new annotation replaces
+the last one. It takes no mouse or keyboard input and disappears after 12
+seconds, or after `duration_ms` (500 to 600000).
+
+Annotations never appear in Computer Use captures. They leave the screen for
+a moment during `capture` and for the whole of `wait_for_change`. Other
+screenshot tools still see them.
+
+Annotations need Niri. Check `annotation` in `backend_status`. The macOS app
+and KDE Plasma do not support them yet. On a screen turned by 90 or 270
+degrees, placement has only been checked by unit tests.
+
+The `computer-use-dots` crate in `crates/dots` holds the drawing code, so
+other apps can use the same look.
+
 ### Global shortcut events
 
 Computer Use supports the draft `io.modelcontextprotocol/events` extension

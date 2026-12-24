@@ -8,12 +8,14 @@ computer-use-protocol.workspace = true
 tonic.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+computer-use-dots.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["now"] }
 getrandom = "0.4"
 ksni = "0.3.7"
 png = "0.18"
 rustix = { workspace = true, features = ["fs", "net", "pipe", "process"] }
 serde_json = "1"
+smithay-client-toolkit = { version = "0.20", default-features = false }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 tokio-stream.workspace = true

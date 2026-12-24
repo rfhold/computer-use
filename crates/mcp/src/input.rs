@@ -136,6 +136,60 @@ pub(crate) struct CaptureParams {
     pub target: Target,
 }
 
+const MAX_NOTE_CHARS: usize = 400;
+
+fn default_note_ms() -> u32 {
+    12_000
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HighlightParams {
+    /// Opaque ID of a focused_screen capture (1 to 256 UTF-8 bytes).
+    #[schemars(length(min = 1, max = ID_MAX_BYTES))]
+    pub capture_id: String,
+    /// What to outline, in capture pixels.
+    pub region: Region,
+    /// A few words shown beside the outline.
+    #[serde(default)]
+    #[schemars(length(max = MAX_NOTE_CHARS))]
+    pub text: String,
+    /// How long it stays in milliseconds, default 12000.
+    #[serde(default = "default_note_ms")]
+    #[schemars(range(min = 500, max = 600_000))]
+    pub duration_ms: u32,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PointAtParams {
+    /// Opaque ID of a focused_screen capture (1 to 256 UTF-8 bytes).
+    #[schemars(length(min = 1, max = ID_MAX_BYTES))]
+    pub capture_id: String,
+    /// Pixel column from the left edge of the capture.
+    pub x: u32,
+    /// Pixel row from the top edge of the capture.
+    pub y: u32,
+    /// A few words shown beside the point.
+    #[serde(default)]
+    #[schemars(length(max = MAX_NOTE_CHARS))]
+    pub text: String,
+    /// How long it stays in milliseconds, default 12000.
+    #[serde(default = "default_note_ms")]
+    #[schemars(range(min = 500, max = 600_000))]
+    pub duration_ms: u32,
+}
+
+pub(crate) fn validate_note(text: &str, duration_ms: u32) -> Result<(), &'static str> {
+    if text.chars().count() > MAX_NOTE_CHARS {
+        return Err("text must be at most 400 characters");
+    }
+    if !(500..=600_000).contains(&duration_ms) {
+        return Err("duration_ms must be between 500 and 600000");
+    }
+    Ok(())
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MoveParams {
