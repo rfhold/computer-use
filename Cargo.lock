@@ -204,14 +204,14 @@ dependencies = [
 
 [[package]]
 name = "computer-use-dots"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "cosmic-text",
 ]
 
 [[package]]
 name = "computer-use-mcp"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "base64",
  "computer-use-protocol",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "computer-use-native"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "computer-use-dots",
@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "computer-use-protocol"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "libc",
  "prost",
